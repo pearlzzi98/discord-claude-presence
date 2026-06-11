@@ -34,6 +34,12 @@
 - DIY 잔재(`presence.js`, `hook-status.js`, `status.json`, `start-presence.vbs`, `generate-icon.js`)는
   모두 제거됨. `presence-hook.js` 하나만 유지하는 것이 현재 설계다 — 다시 늘리지 말 것.
 
+## 출처
+
+- 원본 글: https://brunoj.com/claude-code-has-a-discord-status-now/ (Bruno Jurković)
+- 데몬 원저자/저장소: https://github.com/BrunoJurkovic/claude-code-discord-status
+- 이 저장소는 위 데몬을 Windows에서 물리기 위한 hook/설정/문서 래퍼다. 데몬 자체 공로는 원저자에게 있다.
+
 ## 저장소 상태
 
 - 아직 git 저장소가 아니다(원격 없음). 문서/이력만 파일로 관리 중.

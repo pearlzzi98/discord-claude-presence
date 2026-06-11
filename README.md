@@ -143,3 +143,17 @@ Daemon Status
 - **`Sessions 0 active`** → hook 경로(절대경로)와 `~/.claude/settings.json` 등록 상태 확인.
 - **데몬이 안 켜짐** → `~/.claude-presence/config.json`의 `daemonPath`가 실제 설치 경로를 가리키는지 확인.
   로그: `~/.claude-presence/daemon.log`.
+
+---
+
+## 출처 / 크레딧
+
+이 저장소는 아래 프로젝트와 글을 바탕으로 한 **개인용 연동 설정**입니다.
+핵심 데몬(`claude-code-discord-status`)은 Bruno Jurković가 만들었으며, 모든 공로는 원저자에게 있습니다.
+
+- 원본 글: [Claude Code has a Discord status now — Bruno Jurković](https://brunoj.com/claude-code-has-a-discord-status-now/)
+- 데몬 GitHub: [BrunoJurkovic/claude-code-discord-status](https://github.com/BrunoJurkovic/claude-code-discord-status)
+- npm: [`claude-code-discord-status`](https://www.npmjs.com/package/claude-code-discord-status)
+
+이 저장소가 추가한 부분은 위 데몬을 Windows에서 안정적으로 물리기 위한 무의존성 hook
+(`presence-hook.js`)과 설정·문서뿐입니다.
