@@ -70,7 +70,10 @@ async function ensureDaemon() {
 const TOOL_MAP = {
   Write: ['Editing a file', 'coding', 'Writing code'],
   Edit: ['Editing a file', 'coding', 'Writing code'],
+  MultiEdit: ['Editing a file', 'coding', 'Writing code'],
+  NotebookEdit: ['Editing a file', 'coding', 'Writing code'],
   Bash: ['Running a command', 'terminal', 'Running a command'],
+  PowerShell: ['Running a command', 'terminal', 'Running a command'],
   Read: ['Reading a file', 'reading', 'Reading files'],
   Grep: ['Searching codebase', 'searching', 'Searching'],
   Glob: ['Searching codebase', 'searching', 'Searching'],
@@ -108,6 +111,11 @@ async function main(input) {
       await post(`/sessions/${sid}/activity`, { details, smallImageKey: icon, smallImageText: iconText, priority: 'hook' });
       break;
     }
+    case 'PostToolUse':
+      // 도구 실행 직후 — 클로드가 결과를 처리하는 중. 다음 도구 전까지 "작업 중"을 유지해
+      // 긴 작업 사이에도 카드가 idle로 빠지지 않게 한다.
+      await post(`/sessions/${sid}/activity`, { details: 'Thinking...', smallImageKey: 'thinking', smallImageText: 'Thinking...', priority: 'hook' });
+      break;
     case 'Stop':
       await post(`/sessions/${sid}/activity`, { details: 'Finished', smallImageKey: 'idle', smallImageText: 'Idle', priority: 'hook' });
       break;

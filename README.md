@@ -72,7 +72,8 @@ claude-presence --help
   "hooks": {
     "SessionStart":     [ { "matcher": "", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
     "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
-    "PreToolUse":       [ { "matcher": "Write|Edit|Bash|Read|Grep|Glob|WebSearch|WebFetch|Task", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "PreToolUse":       [ { "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Grep|Glob|WebSearch|WebFetch|Task", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "PostToolUse":      [ { "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|PowerShell|Read|Grep|Glob|WebSearch|WebFetch|Task", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
     "Notification":     [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
     "Stop":             [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
     "SessionEnd":       [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ]
@@ -95,17 +96,23 @@ claude-presence --help
 | 세션 시작 | `SessionStart` | `Starting session...` (데몬 자동 기동 + 세션 등록) |
 | 세션 재개 | `SessionStart` (resume) | `Resuming session...` |
 | 프롬프트 제출 | `UserPromptSubmit` | `Thinking...` |
-| 파일 편집 | `PreToolUse` (Write/Edit) | `Editing a file` |
-| 명령 실행 | `PreToolUse` (Bash) | `Running a command` |
+| 파일 편집 | `PreToolUse` (Write/Edit/MultiEdit) | `Editing a file` |
+| 명령 실행 | `PreToolUse` (Bash/PowerShell) | `Running a command` |
 | 파일 읽기 | `PreToolUse` (Read) | `Reading a file` |
 | 검색 | `PreToolUse` (Grep/Glob) | `Searching codebase` |
 | 웹 검색/가져오기 | `PreToolUse` (WebSearch/WebFetch) | `Searching the web` |
 | 서브태스크 | `PreToolUse` (Task) | `Running a subtask` |
+| 도구 완료 후 | `PostToolUse` | `Thinking...` (결과 처리 중 — 작업 중 표시 유지) |
 | 응답 종료 | `Stop` | `Finished` (idle) |
 | 입력 대기 | `Notification` | `Waiting for input` (idle) |
 | 세션 종료 | `SessionEnd` | presence OFF |
 
 작업별 아이콘 키 매핑은 `presence-hook.js`의 `TOOL_MAP`에 정의되어 있습니다.
+
+> **실시간 반영**: 도구를 쓸 때마다 `PreToolUse`(시작)와 `PostToolUse`(완료) 두 이벤트가 발생해
+> 카드가 수시로 갱신됩니다. Windows에서 명령은 `PowerShell` 툴로 나가므로 매처에 `PowerShell`을 포함해야
+> 명령 실행도 실시간 반영됩니다. 또한 긴 단일 작업 중 카드가 idle로 빠지지 않도록
+> `~/.claude-presence/config.json`의 `idleTimeout`/`removeTimeout`을 늘릴 수 있습니다(예: 30분 / 60분).
 
 ---
 
@@ -131,7 +138,7 @@ Daemon Status
 ## 기술 스택
 
 - **Node.js** (내장 모듈 `http`/`fs`/`os`/`path`/`child_process`만 사용 — 무의존성)
-- **Claude Code Hooks** (SessionStart / UserPromptSubmit / PreToolUse / Notification / Stop / SessionEnd)
+- **Claude Code Hooks** (SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Notification / Stop / SessionEnd)
 - **데몬**: [`claude-code-discord-status`](https://www.npmjs.com/package/claude-code-discord-status) v2.0.1 (CLI: `claude-presence`)
 - **Discord Rich Presence** (데몬이 Discord IPC로 연결)
 
