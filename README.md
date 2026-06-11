@@ -1,0 +1,145 @@
+# discord-claude-presence
+
+Claude Code가 지금 무엇을 하고 있는지(파일 편집 / 명령 실행 / 검색 / 생각 중 …)를
+**Discord Rich Presence 카드**로 실시간 표시하는 연동 설정.
+
+큰 Claude 로고 + 작업별 작은 아이콘이 Discord 프로필에 뜨고, 세션이 끝나면 자동으로 꺼집니다.
+
+---
+
+## 구성 한눈에 보기
+
+```
+Claude Code 세션
+   │  (hook 이벤트를 stdin JSON 으로 전달)
+   ▼
+presence-hook.js          ← 이 저장소의 유일한 핵심 파일 (의존성 없음)
+   │  HTTP POST  http://127.0.0.1:19452/sessions/<id>/...
+   ▼
+claude-presence 데몬       ← npm 전역 패키지 claude-code-discord-status (v2.0.1)
+   │  Discord IPC
+   ▼
+Discord Rich Presence 카드
+```
+
+- **`presence-hook.js`** — Claude Code의 hook 이벤트(JSON)를 stdin으로 받아 데몬의 세션 API로 POST.
+  의존성이 전혀 없고(Node 내장 모듈만 사용), 항상 조용히 `exit 0` 하므로 Claude Code 동작을 절대 막지 않음.
+- **데몬** — 별도 npm 전역 패키지(`claude-code-discord-status`)가 제공. Discord와 IPC로 연결되어 카드를 그림.
+  hook이 알아서 자동 기동하므로 따로 띄울 필요 없음.
+
+---
+
+## 사전 준비
+
+| 항목 | 내용 |
+|------|------|
+| Node.js | `presence-hook.js` 실행에 필요 (Claude Code 환경에 이미 있음) |
+| 데몬 패키지 | `npm i -g claude-code-discord-status` (CLI 이름: `claude-presence`) |
+| Discord | 데스크톱 앱이 켜져 있어야 카드가 표시됨 |
+| 설정 파일 | `~/.claude-presence/config.json` (데몬이 생성/관리) |
+
+---
+
+## 설치 / 설정
+
+### 1. 데몬 패키지 설치
+
+```powershell
+npm install -g claude-code-discord-status
+claude-presence --help
+```
+
+설정은 `~/.claude-presence/config.json` 에 저장됩니다:
+
+```json
+{
+  "discordClientId": "<your-discord-application-id>",
+  "daemonPort": 19452,
+  "preset": "professional",
+  "daemonPath": "C:\\Users\\<you>\\AppData\\Roaming\\npm\\node_modules\\claude-code-discord-status\\dist\\daemon\\index.js"
+}
+```
+
+`presence-hook.js`는 이 파일에서 `daemonPort`와 `daemonPath`를 읽습니다.
+
+### 2. Claude Code hook 등록
+
+`~/.claude/settings.json` 의 `hooks` 블록에 아래 6개 이벤트를 등록합니다.
+(경로는 이 저장소의 `presence-hook.js` 절대경로로 맞추세요.)
+
+```json
+{
+  "hooks": {
+    "SessionStart":     [ { "matcher": "", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "PreToolUse":       [ { "matcher": "Write|Edit|Bash|Read|Grep|Glob|WebSearch|WebFetch|Task", "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "Notification":     [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "Stop":             [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ],
+    "SessionEnd":       [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\"" } ] } ]
+  }
+}
+```
+
+### 3. 끝 — 새 세션을 열면 자동 작동
+
+데몬을 미리 띄우거나 Windows 자동시작에 등록할 필요가 **없습니다**.
+첫 세션의 `SessionStart` hook에서 `presence-hook.js`가 데몬이 꺼져 있는지 확인하고,
+꺼져 있으면 백그라운드(detached) 프로세스로 직접 기동합니다.
+
+---
+
+## 동작 방식 (전부 자동)
+
+| 시점 | hook 이벤트 | Discord 카드 표시 |
+|------|-------------|-------------------|
+| 세션 시작 | `SessionStart` | `Starting session...` (데몬 자동 기동 + 세션 등록) |
+| 세션 재개 | `SessionStart` (resume) | `Resuming session...` |
+| 프롬프트 제출 | `UserPromptSubmit` | `Thinking...` |
+| 파일 편집 | `PreToolUse` (Write/Edit) | `Editing a file` |
+| 명령 실행 | `PreToolUse` (Bash) | `Running a command` |
+| 파일 읽기 | `PreToolUse` (Read) | `Reading a file` |
+| 검색 | `PreToolUse` (Grep/Glob) | `Searching codebase` |
+| 웹 검색/가져오기 | `PreToolUse` (WebSearch/WebFetch) | `Searching the web` |
+| 서브태스크 | `PreToolUse` (Task) | `Running a subtask` |
+| 응답 종료 | `Stop` | `Finished` (idle) |
+| 입력 대기 | `Notification` | `Waiting for input` (idle) |
+| 세션 종료 | `SessionEnd` | presence OFF |
+
+작업별 아이콘 키 매핑은 `presence-hook.js`의 `TOOL_MAP`에 정의되어 있습니다.
+
+---
+
+## 검증
+
+새 세션에서 아무 작업이나 한 뒤:
+
+```powershell
+claude-presence status
+```
+
+```
+Daemon Status
+  Discord    Connected
+  Sessions   1 active      ← 성공
+  Preset     Professional
+```
+
+`Sessions 1 active`가 뜨고 Discord에 카드가 보이면 정상입니다.
+
+---
+
+## 기술 스택
+
+- **Node.js** (내장 모듈 `http`/`fs`/`os`/`path`/`child_process`만 사용 — 무의존성)
+- **Claude Code Hooks** (SessionStart / UserPromptSubmit / PreToolUse / Notification / Stop / SessionEnd)
+- **데몬**: [`claude-code-discord-status`](https://www.npmjs.com/package/claude-code-discord-status) v2.0.1 (CLI: `claude-presence`)
+- **Discord Rich Presence** (데몬이 Discord IPC로 연결)
+
+---
+
+## 트러블슈팅
+
+- **카드가 안 뜸** → Discord 데스크톱 앱이 켜져 있는지 확인. `claude-presence status`에서 `Discord Connected` 확인.
+- **`Sessions 0 active`** → hook 경로(절대경로)와 `~/.claude/settings.json` 등록 상태 확인.
+- **데몬이 안 켜짐** → `~/.claude-presence/config.json`의 `daemonPath`가 실제 설치 경로를 가리키는지 확인.
+  로그: `~/.claude-presence/daemon.log`.
