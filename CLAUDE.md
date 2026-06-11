@@ -42,5 +42,7 @@
 
 ## 저장소 상태
 
-- 아직 git 저장소가 아니다(원격 없음). 문서/이력만 파일로 관리 중.
+- git 저장소다. 기본 브랜치 `main`, 원격 `origin` = https://github.com/pearlzzi98/discord-claude-presence (**public**).
+- `node_modules/`는 `.gitignore`로 제외. 실제 설정(`~/.claude-presence/config.json`)은 저장소 밖이라 추적되지 않는다.
+- 추적 파일에 시크릿·토큰류 없음(공개 안전). 노출되는 건 공용 기본 Client ID 자리(플레이스홀더), 워크스페이스 경로, 포트뿐.
 - 진행 이력: `docs/todo/<YYYY-MM-DD>_<주제>.md` (미완료는 `- [ ]`, 완료는 `- [x]`).

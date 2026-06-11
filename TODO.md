@@ -8,11 +8,13 @@
 - [x] 데몬 자동 기동 + presence 카드 동작 검증 (`claude-presence status` → Sessions 1 active)
 - [x] DIY 잔재 제거 (`status.json` 등) — 핵심 파일 `presence-hook.js` 단일화
 - [x] 문서 부트스트랩 (`README.md`, `CLAUDE.md`)
+- [x] git 초기화 + `.gitignore` + `main` 브랜치 + GitHub push (`pearlzzi98/discord-claude-presence`)
+- [x] 히스토리에서 기본 Client ID 제거 (amend + force-push)
+- [x] 원본 출처/크레딧 추가 (Bruno Jurković)
+- [x] public 공개 안전성 검증 후 저장소 public 전환
 
 ## 미완료
 
-- [ ] git 저장소 초기화 (`git init` + 첫 커밋) — 저장소 루트
-- [ ] `.gitignore` 작성 (`node_modules/` 제외) — 저장소 루트
 - [ ] (선택) `docs/diagrams/`에 hook→데몬→Discord 흐름 drawio 다이어그램
 - [ ] (선택) `presence-hook.js`의 `TOOL_MAP` 아이콘 key ↔ 데몬 업로드 아이콘 정합성 점검
 
