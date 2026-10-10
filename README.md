@@ -13,10 +13,11 @@ Claude Code가 지금 무엇을 하고 있는지(파일 편집 / 명령 실행 /
 Claude Code 세션
    │  (hook 이벤트를 stdin JSON 으로 전달)
    ▼
-presence-hook.js          ← 이 저장소의 유일한 핵심 파일 (의존성 없음)
+presence-hook.js          ← 이벤트 중계 (의존성 없음)
    │  HTTP POST  http://127.0.0.1:19452/sessions/<id>/...
    ▼
-claude-presence 데몬       ← npm 전역 패키지 claude-code-discord-status (v2.0.1)
+presence-daemon.js        ← 데몬 래퍼: 카드 문구를 세션 제목·현재 동작으로 교체
+   └─ claude-presence 데몬  ← npm 전역 패키지 claude-code-discord-status (v2.0.1)
    │  Discord IPC
    ▼
 Discord Rich Presence 카드
@@ -24,8 +25,25 @@ Discord Rich Presence 카드
 
 - **`presence-hook.js`** — Claude Code의 hook 이벤트(JSON)를 stdin으로 받아 데몬의 세션 API로 POST.
   의존성이 전혀 없고(Node 내장 모듈만 사용), 항상 조용히 `exit 0` 하므로 Claude Code 동작을 절대 막지 않음.
+  데몬이 재시작돼 세션이 사라지면(404) 자동으로 다시 등록함.
+- **`presence-daemon.js`** — 패키지 데몬을 그대로 실행하면서, Discord로 활동을 보내는 마지막 지점에서
+  문구만 바꿔 끼우는 래퍼. 패키지 파일은 수정하지 않으며, 교체에 실패하면 데몬의 원래 문구가 나감.
 - **데몬** — 별도 npm 전역 패키지(`claude-code-discord-status`)가 제공. Discord와 IPC로 연결되어 카드를 그림.
-  hook이 알아서 자동 기동하므로 따로 띄울 필요 없음.
+  hook이 래퍼를 거쳐 자동 기동하므로 따로 띄울 필요 없음. 출력은 `~/.claude-presence/daemon.log`에 쌓임.
+
+## 카드에 표시되는 내용
+
+| 열린 세션 | 첫째 줄 | 둘째 줄 |
+|-----------|---------|---------|
+| 1개 | 세션 제목 | 현재 동작 (`Editing a file` 등) |
+| 2개 | 먼저 시작한 세션의 제목 | 다른 세션의 제목 |
+| 3개 이상 | 최근에 움직인 두 세션 중 먼저 시작한 쪽 | 나머지 한 쪽 + `외 N개` |
+
+- 세션 제목은 세션 기록(transcript)의 `custom-title`에서 읽음. 제목이 없는 세션은 프로젝트 폴더 이름이 나감.
+- 세션이 여러 개일 때 지금 움직이는 세션과 동작은 작은 아이콘의 툴팁에 표시됨.
+- ⚠️ 카드는 프로필을 볼 수 있는 모든 사람에게 보임 — 세션 제목에 공개하면 안 되는 이름을 쓰지 말 것.
+- `claude-presence start`로 데몬을 직접 띄우면 래퍼를 거치지 않아 프리셋 문구가 나감.
+  `claude-presence stop` 후 아무 세션에서나 프롬프트를 보내면 hook이 래퍼로 다시 띄움.
 
 ---
 

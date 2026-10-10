@@ -1,0 +1,120 @@
+// claude-presence 데몬 래퍼 — Discord 카드의 두 줄을 세션 제목과 현재 동작으로 바꾼다.
+//
+// 패키지 데몬은 hook이 보낸 details를 카드에 쓰지 않고 프리셋 문구("Assessing trade-offs" 등)를 고른다.
+// 이 래퍼는 데몬을 그대로 실행하되, 데몬이 Discord로 활동을 보내는 마지막 지점
+// (@xhayper/discord-rpc 의 ClientUser.setActivity)에서 문구만 바꿔 끼운다. 패키지 파일은 수정하지 않는다.
+//
+//   node presence-daemon.js [데몬 경로]      ← presence-hook.js 의 ensureDaemon 이 이렇게 띄운다
+//
+// 세션 1개 : 첫째 줄 = 세션 제목, 둘째 줄 = 현재 동작
+// 세션 2개+: 첫째·둘째 줄 = 최근에 움직인 두 세션의 제목 (그 이상은 "외 N개")
+// ⚠️ 교체에 실패하면 데몬의 원래 문구가 그대로 나간다 — 카드 자체는 절대 막지 않는다.
+
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { createRequire } = require('module');
+const { pathToFileURL } = require('url');
+
+const CONFIG = path.join(os.homedir(), '.claude-presence', 'config.json');
+const SEP = ' · '; // presence-hook.js 가 details 를 "<동작> · <세션 제목>" 으로 보낸다
+const MAX_FIELD = 128; // Discord 필드 길이 제한 (2~128자)
+const MIN_FIELD = 2;
+
+function loadConfig() {
+  try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; }
+}
+
+function clip(text, fallback) {
+  const value = (text || '').trim();
+  if (value.length < MIN_FIELD) return fallback;
+  return value.length > MAX_FIELD ? value.slice(0, MAX_FIELD - 1) + '…' : value;
+}
+
+// sessionId → 마지막으로 받은 세션 제목. hook 이 제목을 못 읽은 이벤트에서도 제목이 깜빡이지 않게 한다.
+const titles = new Map();
+
+function describe(session) {
+  const details = session.details || '';
+  const at = details.indexOf(SEP);
+  if (at !== -1) titles.set(session.sessionId, details.slice(at + SEP.length));
+  return {
+    session,
+    activity: at === -1 ? details : details.slice(0, at),
+    title: titles.get(session.sessionId) || session.projectName,
+  };
+}
+
+// 데몬의 세션 목록 → 카드에 덮어쓸 필드. 세션이 없으면 null.
+function buildCard(sessions) {
+  const live = new Set(sessions.map((s) => s.sessionId));
+  for (const id of titles.keys()) if (!live.has(id)) titles.delete(id);
+  if (sessions.length === 0) return null;
+
+  const byRecent = sessions.map(describe).sort((a, b) => b.session.lastActivityAt - a.session.lastActivityAt);
+  const latest = byRecent[0];
+  if (byRecent.length === 1) {
+    return { details: clip(latest.title, 'Claude Code'), state: clip(latest.activity, 'Working') };
+  }
+
+  // 최근에 움직인 두 세션을 시작 순서대로 놓는다 — 도구를 쓸 때마다 두 줄이 뒤바뀌지 않게.
+  const [first, second] = byRecent.slice(0, 2).sort((a, b) => a.session.startedAt - b.session.startedAt);
+  const others = byRecent.length - 2;
+  const card = {
+    details: clip(first.title, 'Claude Code'),
+    state: clip(others > 0 ? `${second.title} 외 ${others}개` : second.title, 'Claude Code'),
+  };
+  // 작은 아이콘 툴팁: 지금 움직이는 세션과 그 동작
+  const tooltip = clip(`${latest.activity}${SEP}${latest.title}`);
+  if (tooltip) card.smallImageText = tooltip;
+  return card;
+}
+
+function getSessions(port) {
+  return new Promise((resolve, reject) => {
+    const req = http.get(`http://127.0.0.1:${port}/sessions`, { timeout: 1000 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => (body += chunk));
+      res.on('end', () => { try { resolve(JSON.parse(body)); } catch (err) { reject(err); } });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+  });
+}
+
+// 데몬과 같은 위치에서 라이브러리를 불러와(같은 모듈 인스턴스) 전송 직전에 문구를 교체한다.
+function overrideCardText(daemonPath, port) {
+  const { ClientUser } = createRequire(daemonPath)('@xhayper/discord-rpc');
+  const send = ClientUser.prototype.setActivity;
+  ClientUser.prototype.setActivity = async function (activity, pid) {
+    try {
+      const card = buildCard(await getSessions(port));
+      if (card) {
+        activity = { ...activity, ...card };
+        if (process.env.PRESENCE_DEBUG) console.log(`Card: ${activity.details} | ${activity.state}`);
+      }
+    } catch { /* 원래 문구 그대로 보낸다 */ }
+    return send.call(this, activity, pid);
+  };
+}
+
+async function main() {
+  const cfg = loadConfig();
+  const daemonPath = process.argv[2] || cfg.daemonPath;
+  if (!daemonPath) throw new Error('daemon path missing (argv[2] or config.daemonPath)');
+  try {
+    overrideCardText(daemonPath, cfg.daemonPort || 19452);
+    console.log('Card text: session titles');
+  } catch (err) {
+    console.error('Card text override unavailable, using preset text:', err.message);
+  }
+  await import(pathToFileURL(daemonPath).href);
+}
+
+if (require.main === module) {
+  main().catch((err) => { console.error(err.message); process.exit(1); });
+}
+
+module.exports = { buildCard };

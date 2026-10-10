@@ -6,6 +6,7 @@
 // 패키지 데몬(http://127.0.0.1:<port>)의 세션 API로 POST한다.
 //
 // 기존 claude-hook.sh와 동일한 details/아이콘 매핑을 사용 (기본 앱에 올라간 아이콘 key).
+// details 는 "<동작> · <세션 제목>" 으로 보낸다 — presence-daemon.js 가 이를 나눠 카드 두 줄에 쓴다.
 // ⚠️ 항상 조용히 exit 0 — Claude Code를 절대 막지 않는다.
 
 const http = require('http');
@@ -14,7 +15,13 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-const CONFIG = path.join(os.homedir(), '.claude-presence', 'config.json');
+const HOME = path.join(os.homedir(), '.claude-presence');
+const CONFIG = path.join(HOME, 'config.json');
+const LOG = path.join(HOME, 'daemon.log');
+const WRAPPER = path.join(__dirname, 'presence-daemon.js');
+const SEP = ' · ';
+const MAX_DETAILS = 128; // 데몬 스키마의 details 길이 제한
+const TITLE_TAIL_BYTES = 512 * 1024; // 세션 제목은 기록 파일 끝부분에서만 찾는다 (이벤트마다 도는 코드라 가볍게)
 
 function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; }
@@ -23,13 +30,14 @@ const cfg = loadConfig();
 const PORT = cfg.daemonPort || 19452;
 const BASE = `http://127.0.0.1:${PORT}`;
 
+// 응답 상태 코드를 돌려준다 (연결 실패·타임아웃이면 undefined)
 function post(endpoint, body) {
   return new Promise((resolve) => {
     const data = Buffer.from(JSON.stringify(body));
     const req = http.request(
       BASE + endpoint,
       { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length }, timeout: 1200 },
-      (res) => { res.resume(); res.on('end', resolve); }
+      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
     );
     req.on('error', () => resolve());
     req.on('timeout', () => { req.destroy(); resolve(); });
@@ -49,13 +57,16 @@ function getHealth() {
   });
 }
 
-// 데몬이 꺼져 있으면 띄운다 (SessionStart에서만 시도해 툴 지연 방지)
+// 데몬이 꺼져 있으면 띄운다 (세션 시작·프롬프트 제출 때만 시도해 툴 지연 방지).
+// 래퍼(presence-daemon.js)를 거쳐 띄워 카드 문구를 세션 제목으로 바꾸고, 출력은 daemon.log 에 쌓는다.
 async function ensureDaemon() {
   if (await getHealth()) return true;
   const daemonPath = cfg.daemonPath;
   if (daemonPath && fs.existsSync(daemonPath)) {
     try {
-      const child = spawn(process.execPath, [daemonPath], { detached: true, stdio: 'ignore' });
+      const args = fs.existsSync(WRAPPER) ? [WRAPPER, daemonPath] : [daemonPath];
+      const log = fs.openSync(LOG, 'a');
+      const child = spawn(process.execPath, args, { detached: true, stdio: ['ignore', log, log], windowsHide: true });
       child.unref();
     } catch { /* ignore */ }
     for (let i = 0; i < 10; i++) {
@@ -64,6 +75,30 @@ async function ensureDaemon() {
     }
   }
   return false;
+}
+
+// 세션 기록(transcript)에 마지막으로 남은 세션 제목. 없으면 빈 문자열 → 카드에는 프로젝트 이름이 나간다.
+function readSessionTitle(transcriptPath) {
+  if (!transcriptPath) return '';
+  let fd;
+  try {
+    fd = fs.openSync(transcriptPath, 'r');
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, TITLE_TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    const text = buffer.toString('utf8');
+    const at = text.lastIndexOf('"type":"custom-title"');
+    if (at === -1) return '';
+    const lineStart = text.lastIndexOf('\n', at) + 1;
+    const lineEnd = text.indexOf('\n', at);
+    const entry = JSON.parse(text.slice(lineStart, lineEnd === -1 ? undefined : lineEnd));
+    return typeof entry.customTitle === 'string' ? entry.customTitle.trim() : '';
+  } catch {
+    return '';
+  } finally {
+    if (fd !== undefined) try { fs.closeSync(fd); } catch { /* ignore */ }
+  }
 }
 
 // tool_name → [details, smallImageKey, smallImageText]  (claude-hook.sh와 동일)
@@ -88,39 +123,51 @@ async function main(input) {
   if (!sid || !event) return;
   const tool = input.tool_name || '';
   const cwd = input.cwd || '';
+  const start = () => post(`/sessions/${sid}/start`, { pid: process.ppid, projectPath: cwd });
+
+  async function report(details, smallImageKey, smallImageText) {
+    const title = readSessionTitle(input.transcript_path);
+    const body = {
+      details: (title ? details + SEP + title : details).slice(0, MAX_DETAILS),
+      smallImageKey, smallImageText, priority: 'hook',
+    };
+    // 데몬이 재시작되면 세션이 사라져 404가 온다 — 다시 등록하고 한 번 더 보낸다.
+    if ((await post(`/sessions/${sid}/activity`, body)) === 404) {
+      await start();
+      await post(`/sessions/${sid}/activity`, body);
+    }
+  }
 
   switch (event) {
     case 'SessionStart': {
       await ensureDaemon();
       const resume = input.source === 'resume' || input.matcher === 'resume';
-      await post(`/sessions/${sid}/start`, { pid: process.ppid, projectPath: cwd });
-      await post(`/sessions/${sid}/activity`, {
-        details: resume ? 'Resuming session...' : 'Starting session...',
-        smallImageKey: 'starting', smallImageText: 'Starting up', priority: 'hook',
-      });
+      await start();
+      await report(resume ? 'Resuming session...' : 'Starting session...', 'starting', 'Starting up');
       break;
     }
     case 'SessionEnd':
       await post(`/sessions/${sid}/end`, {});
       break;
     case 'UserPromptSubmit':
-      await post(`/sessions/${sid}/activity`, { details: 'Thinking...', smallImageKey: 'thinking', smallImageText: 'Thinking...', priority: 'hook' });
+      await ensureDaemon();
+      await report('Thinking...', 'thinking', 'Thinking...');
       break;
     case 'PreToolUse': {
       const [details, icon, iconText] = TOOL_MAP[tool] || ['Working...', 'coding', 'Working'];
-      await post(`/sessions/${sid}/activity`, { details, smallImageKey: icon, smallImageText: iconText, priority: 'hook' });
+      await report(details, icon, iconText);
       break;
     }
     case 'PostToolUse':
       // 도구 실행 직후 — 클로드가 결과를 처리하는 중. 다음 도구 전까지 "작업 중"을 유지해
       // 긴 작업 사이에도 카드가 idle로 빠지지 않게 한다.
-      await post(`/sessions/${sid}/activity`, { details: 'Thinking...', smallImageKey: 'thinking', smallImageText: 'Thinking...', priority: 'hook' });
+      await report('Thinking...', 'thinking', 'Thinking...');
       break;
     case 'Stop':
-      await post(`/sessions/${sid}/activity`, { details: 'Finished', smallImageKey: 'idle', smallImageText: 'Idle', priority: 'hook' });
+      await report('Finished', 'idle', 'Idle');
       break;
     case 'Notification':
-      await post(`/sessions/${sid}/activity`, { details: 'Waiting for input', smallImageKey: 'idle', smallImageText: 'Idle', priority: 'hook' });
+      await report('Waiting for input', 'idle', 'Idle');
       break;
     default:
       break;
