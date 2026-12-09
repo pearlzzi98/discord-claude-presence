@@ -151,14 +151,15 @@ async function main(input) {
   const cwd = input.cwd || '';
   const start = () => post(`/sessions/${sid}/start`, { pid: process.ppid, projectPath: cwd });
 
-  async function report(details, smallImageKey, smallImageText) {
+  // revive=false 면 세션이 없을 때(404) 다시 등록하지 않는다 — 답변을 끝내 카드에서 뺀 세션을 되살리지 않게.
+  async function report(details, smallImageKey, smallImageText, revive = true) {
     const title = readSessionTitle(input.transcript_path) || repoNameOfWorktree(cwd);
     const body = {
       details: (title ? details + SEP + title : details).slice(0, MAX_DETAILS),
       smallImageKey, smallImageText, priority: 'hook',
     };
-    // 데몬이 재시작되면 세션이 사라져 404가 온다 — 다시 등록하고 한 번 더 보낸다.
-    if ((await post(`/sessions/${sid}/activity`, body)) === 404) {
+    // 데몬이 재시작됐거나 답변이 끝나 세션을 뺐으면 404가 온다 — 다시 등록하고 한 번 더 보낸다.
+    if ((await post(`/sessions/${sid}/activity`, body)) === 404 && revive) {
       await start();
       await post(`/sessions/${sid}/activity`, body);
     }
@@ -190,10 +191,13 @@ async function main(input) {
       await report('Thinking...', 'thinking', 'Thinking...');
       break;
     case 'Stop':
-      await report('Finished', 'idle', 'Idle');
+      // 답변이 끝나면 카드에서 바로 뺀다. 다음 프롬프트(UserPromptSubmit)의 404 처리로 다시 등록된다.
+      await post(`/sessions/${sid}/end`, {});
       break;
     case 'Notification':
-      await report('Waiting for input', 'idle', 'Idle');
+      // 작업 중 권한 확인이면 세션이 살아 있어 그대로 표시된다. 답변이 끝난 뒤의 입력 대기 알림은
+      // 세션이 이미 빠져 있으므로(404) 되살리지 않는다.
+      await report('Waiting for input', 'idle', 'Idle', false);
       break;
     default:
       break;
