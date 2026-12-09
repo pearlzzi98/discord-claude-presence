@@ -6,6 +6,7 @@
 //
 //   node presence-daemon.js [데몬 경로]      ← presence-hook.js 의 ensureDaemon 이 이렇게 띄운다
 //
+// 경과 시간: 데몬 시작 시각부터 하나의 시계로 흐른다 (세션이 바뀌거나 답변이 끝나도 0으로 돌아가지 않음)
 // 세션 1개 : 첫째 줄 = 세션 제목, 둘째 줄 = 현재 동작
 // 세션 2개+: 첫째·둘째 줄 = 최근에 움직인 두 세션의 제목 (그 이상은 "외 N개")
 // ⚠️ 교체에 실패하면 데몬의 원래 문구가 그대로 나간다 — 카드 자체는 절대 막지 않는다.
@@ -21,6 +22,9 @@ const CONFIG = path.join(os.homedir(), '.claude-presence', 'config.json');
 const SEP = ' · '; // presence-hook.js 가 details 를 "<동작> · <세션 제목>" 으로 보낸다
 const MAX_FIELD = 128; // Discord 필드 길이 제한 (2~128자)
 const MIN_FIELD = 2;
+// 카드의 경과 시간 기준. 데몬은 세션 시작 시각을 쓰는데, 답변이 끝날 때마다 세션을 뺐다가
+// 다시 등록하므로 매번 0으로 돌아간다. 어느 세션에서 일하든 하나의 시계가 계속 흐르도록 데몬 시작 시각에 고정한다.
+const CLOCK_START = new Date();
 
 function loadConfig() {
   try { return JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { return {}; }
@@ -89,11 +93,12 @@ function overrideCardText(daemonPath, port) {
   const { ClientUser } = createRequire(daemonPath)('@xhayper/discord-rpc');
   const send = ClientUser.prototype.setActivity;
   ClientUser.prototype.setActivity = async function (activity, pid) {
+    activity = { ...activity, startTimestamp: CLOCK_START };
     try {
       const card = buildCard(await getSessions(port));
       if (card) {
         activity = { ...activity, ...card };
-        if (process.env.PRESENCE_DEBUG) console.log(`Card: ${activity.details} | ${activity.state}`);
+        if (process.env.PRESENCE_DEBUG) console.log(`Card: ${activity.details} | ${activity.state} | since ${CLOCK_START.toLocaleTimeString()}`);
       }
     } catch { /* 원래 문구 그대로 보낸다 */ }
     return send.call(this, activity, pid);
