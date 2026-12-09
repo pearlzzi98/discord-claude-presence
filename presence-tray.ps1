@@ -62,8 +62,13 @@ function Stop-PresenceDaemon {
   }
 }
 
+# 데몬 응답에는 charset 이 없어 Invoke-RestMethod(5.1)는 Latin-1 로 읽어 한글을 깨뜨린다 — UTF-8 로 직접 읽는다.
 function Get-DaemonSessions {
-  try { @(Invoke-RestMethod -Uri "http://127.0.0.1:$(Get-DaemonPort)/sessions" -TimeoutSec 2) } catch { @() }
+  try {
+    $wc = New-Object System.Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    @($wc.DownloadString("http://127.0.0.1:$(Get-DaemonPort)/sessions") | ConvertFrom-Json)
+  } catch { @() }
 }
 
 # JSON 을 UTF-8 바이트로 보낸다 — 문자열로 보내면 PowerShell 5.1 이 한글을 깨뜨리거나 BOM 을 붙여 데몬이 Invalid JSON 을 낸다.
