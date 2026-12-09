@@ -10,6 +10,10 @@
 // 세션 1개 : 첫째 줄 = 세션 제목, 둘째 줄 = 현재 동작
 // 세션 2개+: 첫째·둘째 줄 = 최근에 움직인 두 세션의 제목 (그 이상은 "외 N개")
 // ⚠️ 교체에 실패하면 데몬의 원래 문구가 그대로 나간다 — 카드 자체는 절대 막지 않는다.
+//
+// 원격 중계: 데몬은 127.0.0.1 에서만 받는다. config.relayHost(이 PC의 Tailscale 주소)가 있으면
+// 그 주소의 relayPort 에서 다른 컴퓨터(devbox 등)의 hook 요청을 받아 데몬으로 넘긴다.
+// LAN 이 아니라 Tailscale 주소에만 묶고, 세션 API 경로만 통과시킨다.
 
 const http = require('http');
 const fs = require('fs');
@@ -105,16 +109,77 @@ function overrideCardText(daemonPath, port) {
   };
 }
 
+// 원격 hook 이 쓸 수 있는 요청만 통과시킨다 — 데몬의 세션 API 와 health.
+const RELAY_ROUTE = /^\/sessions\/[A-Za-z0-9._-]{1,128}\/(start|activity|end)$/;
+const RELAY_MAX_BODY = 16 * 1024;
+const RELAY_RETRY_MS = 30 * 1000;
+
+// Tailscale(100.64.0.0/10) 또는 이 PC 자신에서 온 요청만 받는다.
+function isAllowedPeer(address) {
+  const ip = (address || '').replace(/^::ffff:/, '');
+  if (ip === '127.0.0.1' || ip === '::1') return true;
+  const m = /^100\.(\d+)\.\d+\.\d+$/.exec(ip);
+  return Boolean(m) && Number(m[1]) >= 64 && Number(m[1]) <= 127;
+}
+
+function createRelay(daemonPort) {
+  return http.createServer((req, res) => {
+    const reply = (status, body, headers = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    };
+    const url = (req.url || '').split('?')[0];
+    const allowed = (req.method === 'GET' && url === '/health') || (req.method === 'POST' && RELAY_ROUTE.test(url));
+    if (!isAllowedPeer(req.socket.remoteAddress)) return reply(403, { error: 'Forbidden' });
+    if (!allowed) return reply(404, { error: 'Not found' });
+
+    const chunks = [];
+    let size = 0;
+    req.on('data', (chunk) => {
+      if (res.writableEnded) return; // 이미 413 으로 답했다 — 나머지는 버린다
+      size += chunk.length;
+      if (size > RELAY_MAX_BODY) return reply(413, { error: 'Body too large' }, { Connection: 'close' });
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (res.writableEnded) return;
+      const body = Buffer.concat(chunks);
+      const forward = http.request(
+        { host: '127.0.0.1', port: daemonPort, path: url, method: req.method, timeout: 1500,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': body.length } },
+        (up) => { res.writeHead(up.statusCode, { 'Content-Type': 'application/json' }); up.pipe(res); }
+      );
+      forward.on('timeout', () => forward.destroy(new Error('timeout')));
+      forward.on('error', () => { if (!res.headersSent) reply(502, { error: 'Daemon unavailable' }); });
+      forward.end(body);
+    });
+  });
+}
+
+// Tailscale 이 아직 안 올라와 주소가 없으면(EADDRNOTAVAIL) 잠시 뒤 다시 묶는다.
+function startRelay(host, port, daemonPort) {
+  const server = createRelay(daemonPort);
+  server.on('error', (err) => {
+    console.error(`Relay ${host}:${port} unavailable (${err.code || err.message}), retrying in ${RELAY_RETRY_MS / 1000}s`);
+    setTimeout(() => server.listen(port, host), RELAY_RETRY_MS).unref();
+  });
+  server.on('listening', () => console.log(`Relay listening on http://${host}:${port}`));
+  server.listen(port, host);
+  return server;
+}
+
 async function main() {
   const cfg = loadConfig();
   const daemonPath = process.argv[2] || cfg.daemonPath;
   if (!daemonPath) throw new Error('daemon path missing (argv[2] or config.daemonPath)');
+  const daemonPort = cfg.daemonPort || 19452;
   try {
-    overrideCardText(daemonPath, cfg.daemonPort || 19452);
+    overrideCardText(daemonPath, daemonPort);
     console.log('Card text: session titles');
   } catch (err) {
     console.error('Card text override unavailable, using preset text:', err.message);
   }
+  if (cfg.relayHost) startRelay(cfg.relayHost, cfg.relayPort || 19453, daemonPort);
   await import(pathToFileURL(daemonPath).href);
 }
 
@@ -122,4 +187,4 @@ if (require.main === module) {
   main().catch((err) => { console.error(err.message); process.exit(1); });
 }
 
-module.exports = { buildCard };
+module.exports = { buildCard, createRelay, isAllowedPeer };
