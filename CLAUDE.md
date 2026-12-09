@@ -16,29 +16,49 @@
   - 항상 조용히 `exit 0` (+ 4초 안전 타임아웃). **절대 Claude Code를 막지 않는다.**
   - `ensureDaemon()` (SessionStart·UserPromptSubmit에서 호출): 데몬 health 체크 → 꺼져 있으면
     `presence-daemon.js`를 거쳐 detached로 자동 기동, 출력은 `~/.claude-presence/daemon.log`에 append.
-  - `report()`: details를 `"<동작> · <세션 제목>"`으로 보낸다. 404(데몬 재시작으로 세션 소실)면 다시 등록 후 재전송.
+  - `report()`: details를 `"<동작> · <세션 제목>"`으로 보낸다. 404(데몬 재시작·답변 종료로 세션 없음)면 다시 등록 후 재전송.
+    `revive=false`(Notification)면 다시 등록하지 않는다.
+  - **Stop = 세션 종료**: 답변이 끝나면 `/end`로 카드에서 바로 뺀다(끝난 세션이 "Finished"로 남지 않게).
+    다음 프롬프트의 404 처리로 다시 등록된다. 답변 뒤 입력 대기 Notification은 뺀 세션을 되살리지 않는다.
   - `readSessionTitle()`: `transcript_path` 파일 끝 512KB에서 마지막 `custom-title` 항목을 읽는다.
+    없으면 워크트리 세션(`…/.claude/worktrees/<이름>`)은 저장소 이름을 쓴다.
+  - `config.daemonUrl`이 있으면 원격 모드: 그 주소로 보내고 데몬을 띄우지 않는다. 닿지 않으면
+    `~/.claude-presence/unreachable`을 남기고 60초 동안 전송을 건너뛴다(PC가 꺼져 있어도 도구 호출이 느려지지 않게).
   - `TOOL_MAP`: tool_name → `[details, smallImageKey, smallImageText]` 매핑. 새 작업 표시를 추가하려면 여기 수정.
 - **`presence-daemon.js`** — 데몬 래퍼. 패키지 데몬은 hook의 details를 카드에 쓰지 않고 프리셋 문구를 고르므로,
   `@xhayper/discord-rpc`의 `ClientUser.prototype.setActivity`를 감싸 전송 직전에 `details`/`state`를 교체한다.
   - 세션 목록은 데몬 자신의 `GET /sessions`에서 읽는다. 문구 조합은 `buildCard()` (export됨 — 단독 테스트 가능).
   - 패키지 파일은 수정하지 않는다. 데몬 내부 코드가 아니라 라이브러리 공개 API와 HTTP API에만 기대므로
     패키지 업데이트에 비교적 안전하다. 교체 실패 시 원래 문구로 나간다.
-  - `PRESENCE_DEBUG=1`로 띄우면 Discord로 나가는 문구를 `Card: … | …`로 출력한다.
+  - **경과 시간**은 데몬(래퍼) 시작 시각 하나로 고정(`CLOCK_START`). 세션이 바뀌거나 답변이 끝나도 0으로 돌아가지 않는다.
+  - **Tailscale 중계**: `config.relayHost`(이 PC의 Tailscale 주소)가 있으면 `relayPort`(기본 19453)에서
+    다른 컴퓨터의 hook 요청을 받아 데몬(127.0.0.1)으로 넘긴다. 세션 API(POST start/activity/end)와
+    GET /health만 통과, 출발지는 100.64.0.0/10·루프백만, 본문 16KB 제한. LAN이 아니라 Tailscale 주소에만 묶는다
+    (node.exe 방화벽 허용 규칙이 전 포트라서). `createRelay`/`isAllowedPeer` export — 단독 테스트 가능.
+  - `PRESENCE_DEBUG=1`로 띄우면 Discord로 나가는 문구를 `Card: … | … | since <시작 시각>`으로 출력한다.
 
 ## 외부 의존 (이 저장소 밖)
 
 - **데몬 패키지**: `claude-code-discord-status` v2.0.1 (npm 전역). CLI 이름은 `claude-presence`.
   - 데몬 본체: `…/npm/node_modules/claude-code-discord-status/dist/daemon/index.js`
-- **설정**: `~/.claude-presence/config.json` — `daemonPort`(19452), `daemonPath`, `preset`, `discordClientId`.
-  `presence-hook.js`가 여기서 포트/데몬경로를 읽는다.
+- **설정**: `~/.claude-presence/config.json` — `daemonPort`(19452), `daemonPath`, `preset`, `discordClientId`,
+  `relayHost`/`relayPort`(PC에서 원격 요청을 받을 때). `presence-hook.js`가 여기서 포트/데몬경로/`daemonUrl`을 읽는다.
 - **hook 등록**: `~/.claude/settings.json`의 `hooks` 블록에 7개 이벤트가 `presence-hook.js`를 호출하도록 등록됨
   (SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Notification / Stop / SessionEnd).
+- **devbox(원격 VM) 세션**: `pearlzzi98/devbox` 저장소(PC의 `D:\workspace\local-to-remote`)가 VM 정본이다.
+  거기의 `vm/hooks/presence-hook.js`가 이 저장소 `presence-hook.js`의 **사본**이고, `setup.sh`가
+  `~/.claude/hooks/`에 설치, `dotfiles/claude-presence.config.json`(`daemonUrl` = `http://local-pc:19453`)을
+  `~/.claude-presence/config.json`으로 설치, `dotfiles/settings.hooks.json`에 7개 이벤트를 배선한다.
+  **`presence-hook.js`를 고치면 그 사본도 같이 갱신할 것** (`tests/test-discord-presence.sh`가 계약을 검사).
 
 ## 작업 시 주의
 
 - `presence-hook.js`는 이벤트마다 새로 실행되므로 수정하면 **열려 있는 세션에도 즉시** 반영된다.
-  `settings.json`의 hook 등록(이벤트·매처) 변경만 새 세션부터 적용된다.
+  `settings.json`의 hook 등록 변경도 실행 중 세션이 다시 읽는 것을 확인함(2026-12-10, devbox Remote Control 세션).
+- 데스크톱 앱에서 세션을 **보기만** 하면 프로세스가 없어 hook이 돌지 않는다 — 데몬이 알 방법이 없다.
+  카드에는 hook을 보낸(작업 중인) 세션만 오른다.
+- Windows에서 node의 홈 폴더는 `HOME`이 아니라 `USERPROFILE`이다. `HOME=…`으로 격리한 테스트가
+  실제 `~/.claude-presence/config.json`을 읽어 라이브 데몬에 보낼 수 있으니, 격리 테스트는 Linux(devbox)에서 돌릴 것.
 - `presence-daemon.js`를 수정하면 데몬을 다시 띄워야 한다: `claude-presence stop` 후 아무 세션에서 프롬프트 제출.
   `claude-presence start`로 직접 띄우면 래퍼를 거치지 않아 프리셋 문구가 나간다.
 - hook 이벤트별 동작은 `main()`의 `switch (event)`에 있다. details/아이콘 문구를 바꾸려면 거기 또는 `TOOL_MAP`.
