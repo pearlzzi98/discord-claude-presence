@@ -28,7 +28,25 @@ function loadConfig() {
 }
 const cfg = loadConfig();
 const PORT = cfg.daemonPort || 19452;
-const BASE = `http://127.0.0.1:${PORT}`;
+// config.daemonUrl 이 있으면 다른 컴퓨터의 데몬으로 보낸다 (예: 원격 개발 VM → Discord 가 켜진 PC).
+const REMOTE = Boolean(cfg.daemonUrl);
+const BASE = REMOTE ? cfg.daemonUrl.replace(/\/+$/, '') : `http://127.0.0.1:${PORT}`;
+
+// 원격 데몬에 닿지 못하면(PC 꺼짐 등) 도구 호출마다 타임아웃을 기다리게 된다.
+// 실패 시각을 파일에 남기고, 그 뒤 RETRY_AFTER_MS 동안은 보내지 않고 바로 끝낸다.
+const UNREACHABLE = path.join(HOME, 'unreachable');
+const RETRY_AFTER_MS = 60 * 1000;
+
+function recentlyUnreachable() {
+  try { return Date.now() - fs.statSync(UNREACHABLE).mtimeMs < RETRY_AFTER_MS; } catch { return false; }
+}
+function markReachable(ok) {
+  if (!REMOTE) return;
+  try {
+    if (ok) fs.rmSync(UNREACHABLE, { force: true });
+    else { fs.mkdirSync(HOME, { recursive: true }); fs.writeFileSync(UNREACHABLE, ''); }
+  } catch { /* ignore */ }
+}
 
 // 응답 상태 코드를 돌려준다 (연결 실패·타임아웃이면 undefined)
 function post(endpoint, body) {
@@ -37,10 +55,10 @@ function post(endpoint, body) {
     const req = http.request(
       BASE + endpoint,
       { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': data.length }, timeout: 1200 },
-      (res) => { res.resume(); res.on('end', () => resolve(res.statusCode)); }
+      (res) => { res.resume(); res.on('end', () => { markReachable(true); resolve(res.statusCode); }); }
     );
-    req.on('error', () => resolve());
-    req.on('timeout', () => { req.destroy(); resolve(); });
+    req.on('error', () => { markReachable(false); resolve(); });
+    req.on('timeout', () => { markReachable(false); req.destroy(); resolve(); });
     req.write(data);
     req.end();
   });
@@ -60,6 +78,7 @@ function getHealth() {
 // 데몬이 꺼져 있으면 띄운다 (세션 시작·프롬프트 제출 때만 시도해 툴 지연 방지).
 // 래퍼(presence-daemon.js)를 거쳐 띄워 카드 문구를 세션 제목으로 바꾸고, 출력은 daemon.log 에 쌓는다.
 async function ensureDaemon() {
+  if (REMOTE) return true; // 원격 데몬은 그 컴퓨터의 hook 이 띄운다
   if (await getHealth()) return true;
   const daemonPath = cfg.daemonPath;
   if (daemonPath && fs.existsSync(daemonPath)) {
@@ -101,6 +120,12 @@ function readSessionTitle(transcriptPath) {
   }
 }
 
+// 워크트리 세션(<저장소>/.claude/worktrees/<이름>)은 폴더 이름이 임의 문자열이라 저장소 이름을 대신 쓴다.
+function repoNameOfWorktree(cwd) {
+  const match = /^(.*)[\\/]\.claude[\\/]worktrees[\\/][^\\/]+[\\/]?$/.exec(cwd);
+  return match ? match[1].split(/[\\/]/).pop() : '';
+}
+
 // tool_name → [details, smallImageKey, smallImageText]  (claude-hook.sh와 동일)
 const TOOL_MAP = {
   Write: ['Editing a file', 'coding', 'Writing code'],
@@ -121,12 +146,13 @@ async function main(input) {
   const event = input.hook_event_name;
   const sid = input.session_id;
   if (!sid || !event) return;
+  if (REMOTE && recentlyUnreachable()) return;
   const tool = input.tool_name || '';
   const cwd = input.cwd || '';
   const start = () => post(`/sessions/${sid}/start`, { pid: process.ppid, projectPath: cwd });
 
   async function report(details, smallImageKey, smallImageText) {
-    const title = readSessionTitle(input.transcript_path);
+    const title = readSessionTitle(input.transcript_path) || repoNameOfWorktree(cwd);
     const body = {
       details: (title ? details + SEP + title : details).slice(0, MAX_DETAILS),
       smallImageKey, smallImageText, priority: 'hook',
