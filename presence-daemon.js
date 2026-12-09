@@ -92,11 +92,36 @@ function getSessions(port) {
   });
 }
 
+// 카드 숨기기: 이 파일이 있으면 카드를 지운 채로 둔다 (presence-tray.ps1 의 "카드 숨기기"가 만들고 지운다).
+const PAUSE_FILE = path.join(os.homedir(), '.claude-presence', 'paused');
+const isPaused = () => fs.existsSync(PAUSE_FILE);
+let lastCall = null; // 데몬이 마지막으로 보낸 활동 — 숨기기를 풀 때 다시 보낸다
+
+// 숨기기 파일이 생기거나 지워지면 바로 카드를 지우거나 다시 보낸다 (다음 hook 을 기다리지 않게).
+function watchPause(ClientUser, port) {
+  fs.watchFile(PAUSE_FILE, { interval: 1000 }, async () => {
+    if (!lastCall) return;
+    try {
+      if (isPaused()) {
+        await lastCall.client.clearActivity(lastCall.pid);
+        console.log('Card hidden');
+      } else if ((await getSessions(port)).length > 0) {
+        await ClientUser.prototype.setActivity.call(lastCall.client, lastCall.activity, lastCall.pid);
+        console.log('Card shown');
+      }
+    } catch (err) {
+      console.error('Card hide/show failed:', err.message);
+    }
+  }).unref();
+}
+
 // 데몬과 같은 위치에서 라이브러리를 불러와(같은 모듈 인스턴스) 전송 직전에 문구를 교체한다.
 function overrideCardText(daemonPath, port) {
   const { ClientUser } = createRequire(daemonPath)('@xhayper/discord-rpc');
   const send = ClientUser.prototype.setActivity;
   ClientUser.prototype.setActivity = async function (activity, pid) {
+    lastCall = { client: this, activity, pid };
+    if (isPaused()) return this.clearActivity(pid);
     activity = { ...activity, startTimestamp: CLOCK_START };
     try {
       const card = buildCard(await getSessions(port));
@@ -107,6 +132,7 @@ function overrideCardText(daemonPath, port) {
     } catch { /* 원래 문구 그대로 보낸다 */ }
     return send.call(this, activity, pid);
   };
+  watchPause(ClientUser, port);
 }
 
 // 원격 hook 이 쓸 수 있는 요청만 통과시킨다 — 데몬의 세션 API 와 health.

@@ -6,7 +6,8 @@
 
 `discord-claude-presence`는 **Claude Code의 hook을 외부 npm 데몬에 연결하는 글루/설정 프로젝트**다.
 직접 Discord와 통신하지 않는다 — 그 일은 별도 패키지(`claude-code-discord-status`)의 데몬이 한다.
-이 저장소가 책임지는 것은 **hook 이벤트를 데몬 API로 중계하는 파일**과 **카드 문구를 바꾸는 데몬 래퍼** 둘뿐이다.
+이 저장소가 책임지는 것은 **hook 이벤트를 데몬 API로 중계하는 파일**, **카드 문구를 바꾸는 데몬 래퍼**,
+**상태를 보여 주고 데몬을 다루는 트레이** 셋뿐이다.
 
 ## 핵심 파일
 
@@ -35,7 +36,16 @@
     다른 컴퓨터의 hook 요청을 받아 데몬(127.0.0.1)으로 넘긴다. 세션 API(POST start/activity/end)와
     GET /health만 통과, 출발지는 100.64.0.0/10·루프백만, 본문 16KB 제한. LAN이 아니라 Tailscale 주소에만 묶는다
     (node.exe 방화벽 허용 규칙이 전 포트라서). `createRelay`/`isAllowedPeer` export — 단독 테스트 가능.
+  - **카드 숨기기**: `~/.claude-presence/paused` 파일이 있으면 카드를 지운 채 둔다. `fs.watchFile`로 파일을 보고
+    생기면 즉시 지우고(`Card hidden`), 지워지면 마지막 활동을 다시 보낸다(`Card shown`). 숨긴 동안 들어온 활동은 보내지 않는다.
   - `PRESENCE_DEBUG=1`로 띄우면 Discord로 나가는 문구를 `Card: … | … | since <시작 시각>`으로 출력한다.
+- **`presence-tray.ps1`** — 트레이 아이콘 (Windows PowerShell 5.1, 추가 설치 없음). `/health`를 3초마다 읽어
+  아이콘 색(초록 표시 중 · 회청 세션 없음 · 회색 숨김 · 주황 Discord 끊김 · 빨강 데몬 꺼짐)과 툴팁(세션 수·가동 시간)으로 보여 준다.
+  - 메뉴: 카드 숨기기 / 데몬 (재)시작(래퍼 경유) / 로그 열기 / 로그인 시 자동 시작(시작 프로그램 폴더 바로가기) / 트레이 종료.
+  - 트레이를 띄우면 데몬이 꺼져 있을 때 래퍼로 띄운다. 트레이를 꺼도 데몬은 계속 돈다. 이름 있는 mutex로 하나만 뜬다.
+  - 같은 기능을 명령으로도 쓸 수 있다: `-Action status|start|restart|hide|show|autostart-on|autostart-off`.
+  - **UTF-8 BOM으로 저장할 것** — PowerShell 5.1은 BOM이 없으면 한글을 깨뜨린다.
+  - 자동 시작 바로가기는 그것을 만든 스크립트 경로를 가리킨다 — 워크트리가 아니라 본 체크아웃의 트레이에서 켤 것.
 
 ## 외부 의존 (이 저장소 밖)
 
@@ -59,15 +69,16 @@
   카드에는 hook을 보낸(작업 중인) 세션만 오른다.
 - Windows에서 node의 홈 폴더는 `HOME`이 아니라 `USERPROFILE`이다. `HOME=…`으로 격리한 테스트가
   실제 `~/.claude-presence/config.json`을 읽어 라이브 데몬에 보낼 수 있으니, 격리 테스트는 Linux(devbox)에서 돌릴 것.
-- `presence-daemon.js`를 수정하면 데몬을 다시 띄워야 한다: `claude-presence stop` 후 아무 세션에서 프롬프트 제출.
-  `claude-presence start`로 직접 띄우면 래퍼를 거치지 않아 프리셋 문구가 나간다.
+- `presence-daemon.js`를 수정하면 데몬을 다시 띄워야 한다: 트레이의 "데몬 (재)시작" 또는
+  `presence-tray.ps1 -Action restart`. `claude-presence start`로 직접 띄우면 래퍼를 거치지 않아 프리셋 문구가 나간다.
 - hook 이벤트별 동작은 `main()`의 `switch (event)`에 있다. details/아이콘 문구를 바꾸려면 거기 또는 `TOOL_MAP`.
 - 검증은 `claude-presence status`로 `Sessions N active` 확인, 카드 문구는 `PRESENCE_DEBUG=1` 출력으로 확인.
 - 테스트로 데몬에 JSON을 보낼 때 PowerShell 파이프(BOM)나 Git Bash의 curl(`\\`→`\` 변환)을 쓰면 `Invalid JSON`이 난다.
   node 스크립트로 보낼 것.
 - 카드는 공개된다 — 세션 제목·프로젝트 이름이 그대로 나간다는 점을 문구 관련 변경 시 항상 고려할 것.
 - DIY 잔재(`presence.js`, `hook-status.js`, `status.json`, `start-presence.vbs`, `generate-icon.js`)는
-  모두 제거됨. 소스는 `presence-hook.js`와 `presence-daemon.js` 둘만 유지한다 — 다시 늘리지 말 것.
+  모두 제거됨. 소스는 `presence-hook.js`·`presence-daemon.js`·`presence-tray.ps1` 셋만 유지한다 — 다시 늘리지 말 것
+  (트레이는 2026-12-10 사용자 결정으로 추가).
 
 ## 출처
 
