@@ -95,18 +95,36 @@ function getSessions(port) {
 // 카드 숨기기: 이 파일이 있으면 카드를 지운 채로 둔다 (presence-tray.ps1 의 "카드 숨기기"가 만들고 지운다).
 const PAUSE_FILE = path.join(os.homedir(), '.claude-presence', 'paused');
 const isPaused = () => fs.existsSync(PAUSE_FILE);
-let lastCall = null; // 데몬이 마지막으로 보낸 활동 — 숨기기를 풀 때 다시 보낸다
+
+// 대기 카드: 작업 중인 세션이 없을 때 카드를 지우는 대신 보낸다 — 답변이 끝날 때마다 카드가 깜빡이지 않게.
+// 특정 세션 제목을 남기지 않아, 끝난 세션이 계속 보이는 문제는 생기지 않는다.
+const IDLE_CARD = {
+  details: 'Claude Code', state: '대기 중',
+  largeImageKey: 'claude-code', largeImageText: 'Claude Code', // 데몬의 LARGE_IMAGE_KEY/TEXT 와 같은 값
+  smallImageKey: 'idle', smallImageText: 'Idle',
+};
+
+// 마지막으로 활동을 보낸 Discord 연결 — 숨기기를 풀거나 다시 연결됐을 때 여기로 다시 보낸다.
+let lastClient = null;
+let lastActivity = null;
+
+// 데몬이 고른 활동 → 실제로 보낼 활동. 세션이 있으면 세션 카드, 없으면 대기 카드.
+async function composeCard(activity, port) {
+  const sessions = await getSessions(port);
+  const card = buildCard(sessions);
+  return { ...activity, ...(card || IDLE_CARD), startTimestamp: CLOCK_START };
+}
 
 // 숨기기 파일이 생기거나 지워지면 바로 카드를 지우거나 다시 보낸다 (다음 hook 을 기다리지 않게).
-function watchPause(ClientUser, port) {
+function watchPause() {
   fs.watchFile(PAUSE_FILE, { interval: 1000 }, async () => {
-    if (!lastCall) return;
+    if (!lastClient) return;
     try {
       if (isPaused()) {
-        await lastCall.client.clearActivity(lastCall.pid);
+        await lastClient.clearActivity();
         console.log('Card hidden');
-      } else if ((await getSessions(port)).length > 0) {
-        await ClientUser.prototype.setActivity.call(lastCall.client, lastCall.activity, lastCall.pid);
+      } else {
+        await lastClient.setActivity(lastActivity || {});
         console.log('Card shown');
       }
     } catch (err) {
@@ -117,22 +135,39 @@ function watchPause(ClientUser, port) {
 
 // 데몬과 같은 위치에서 라이브러리를 불러와(같은 모듈 인스턴스) 전송 직전에 문구를 교체한다.
 function overrideCardText(daemonPath, port) {
-  const { ClientUser } = createRequire(daemonPath)('@xhayper/discord-rpc');
+  const { Client, ClientUser } = createRequire(daemonPath)('@xhayper/discord-rpc');
   const send = ClientUser.prototype.setActivity;
+  const clear = ClientUser.prototype.clearActivity;
+
   ClientUser.prototype.setActivity = async function (activity, pid) {
-    lastCall = { client: this, activity, pid };
-    if (isPaused()) return this.clearActivity(pid);
-    activity = { ...activity, startTimestamp: CLOCK_START };
+    lastClient = this;
+    lastActivity = activity;
+    if (isPaused()) return clear.call(this, pid);
     try {
-      const card = buildCard(await getSessions(port));
-      if (card) {
-        activity = { ...activity, ...card };
-        if (process.env.PRESENCE_DEBUG) console.log(`Card: ${activity.details} | ${activity.state} | since ${CLOCK_START.toLocaleTimeString()}`);
-      }
-    } catch { /* 원래 문구 그대로 보낸다 */ }
+      activity = await composeCard(activity, port);
+      if (process.env.PRESENCE_DEBUG) console.log(`Card: ${activity.details} | ${activity.state} | since ${CLOCK_START.toLocaleTimeString()}`);
+    } catch { /* 세션 목록을 못 읽으면 데몬이 고른 문구 그대로 보낸다 */ }
     return send.call(this, activity, pid);
   };
-  watchPause(ClientUser, port);
+
+  // 데몬은 세션이 모두 빠지면 카드를 지운다 — 숨기기 중이 아니면 대기 카드로 바꿔 보낸다.
+  ClientUser.prototype.clearActivity = async function (pid) {
+    if (isPaused()) return clear.call(this, pid);
+    return this.setActivity(lastActivity || {}, pid);
+  };
+
+  // Discord 에 (다시) 연결되면 바로 지금 카드를 보낸다. 데몬은 세션이 바뀔 때만 보내므로,
+  // 이게 없으면 데몬 시작 직후나 Discord 재시작 뒤 다음 hook 까지 카드가 비어 있다.
+  const emit = Client.prototype.emit;
+  Client.prototype.emit = function (event, ...args) {
+    const result = emit.call(this, event, ...args);
+    if (event === 'ready' && this.user) {
+      setTimeout(() => this.user.setActivity(lastActivity || {}).catch(() => {}), 500);
+    }
+    return result;
+  };
+
+  watchPause();
 }
 
 // 원격 hook 이 쓸 수 있는 요청만 통과시킨다 — 데몬의 세션 API 와 health.

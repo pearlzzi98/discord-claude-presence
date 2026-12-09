@@ -4,7 +4,7 @@
 #   powershell -NoProfile -File presence-tray.ps1 -Action status|start|restart|hide|show|autostart-on|autostart-off
 #
 # 트레이는 데몬의 /health 를 3초마다 읽어 아이콘 색과 툴팁으로 보여 준다.
-#   초록 = 카드 표시 중 · 회청 = 표시할 세션 없음 · 회색 = 카드 숨김 · 주황 = Discord 연결 안 됨 · 빨강 = 데몬 꺼짐
+#   초록 = 카드 표시 중 · 회청 = 작업 중인 세션 없음(대기 카드) · 회색 = 카드 숨김 · 주황 = Discord 연결 안 됨 · 빨강 = 데몬 꺼짐
 # 메뉴: 카드 숨기기 / 데몬 (재)시작 / 로그 열기 / 로그인 시 자동 시작 / 트레이 종료.
 # 카드 숨기기는 ~/.claude-presence/paused 파일을 만들고 지운다 — presence-daemon.js 가 이를 보고 카드를 지운다.
 # 트레이를 끄더라도 데몬은 계속 돈다 (데몬 수명은 트레이와 무관).
@@ -62,9 +62,29 @@ function Stop-PresenceDaemon {
   }
 }
 
+function Get-DaemonSessions {
+  try { @(Invoke-RestMethod -Uri "http://127.0.0.1:$(Get-DaemonPort)/sessions" -TimeoutSec 2) } catch { @() }
+}
+
+# JSON 을 UTF-8 바이트로 보낸다 — 문자열로 보내면 PowerShell 5.1 이 한글을 깨뜨리거나 BOM 을 붙여 데몬이 Invalid JSON 을 낸다.
+function Send-DaemonJson([string]$path, $body) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress))
+  try { [void](Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$(Get-DaemonPort)$path" -Body $bytes -ContentType 'application/json; charset=utf-8' -TimeoutSec 2) } catch { }
+}
+
+# 데몬은 세션 목록을 메모리에만 둔다. 재시작 전에 받아 두었다가 다시 등록한다 — 안 그러면
+# 긴 명령을 돌리는 중인 세션(다음 hook 까지 신호가 없음)이 재시작 뒤 한동안 카드에서 사라진다.
 function Restart-PresenceDaemon {
+  $sessions = Get-DaemonSessions
   Stop-PresenceDaemon
-  Start-PresenceDaemon
+  $ok = Start-PresenceDaemon
+  if ($ok) {
+    foreach ($s in $sessions) {
+      Send-DaemonJson "/sessions/$($s.sessionId)/start" @{ pid = [int]$s.pid; projectPath = $s.projectPath }
+      Send-DaemonJson "/sessions/$($s.sessionId)/activity" @{ details = $s.details; smallImageKey = $s.smallImageKey; smallImageText = $s.smallImageText }
+    }
+  }
+  $ok
 }
 
 function Set-CardHidden([bool]$hidden) {
@@ -103,7 +123,7 @@ function Get-PresenceState {
   $tail = '세션 {0}개 · 가동 {1}' -f $h.sessions, (Format-Uptime $h.uptime)
   if (-not $h.connected) { return @{ Kind = 'disconnected'; Text = "Discord 연결 안 됨 · $tail" } }
   if (Test-CardHidden)   { return @{ Kind = 'hidden'; Text = "카드 숨김 · $tail" } }
-  if ($h.sessions -eq 0) { return @{ Kind = 'empty'; Text = "표시할 세션 없음 · $tail" } }
+  if ($h.sessions -eq 0) { return @{ Kind = 'empty'; Text = "대기 카드 표시 중 · $tail" } }
   return @{ Kind = 'showing'; Text = "카드 표시 중 · $tail" }
 }
 

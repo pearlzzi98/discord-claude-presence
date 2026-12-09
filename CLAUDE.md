@@ -19,7 +19,8 @@
     `presence-daemon.js`를 거쳐 detached로 자동 기동, 출력은 `~/.claude-presence/daemon.log`에 append.
   - `report()`: details를 `"<동작> · <세션 제목>"`으로 보낸다. 404(데몬 재시작·답변 종료로 세션 없음)면 다시 등록 후 재전송.
     `revive=false`(Notification)면 다시 등록하지 않는다.
-  - **Stop = 세션 종료**: 답변이 끝나면 `/end`로 카드에서 바로 뺀다(끝난 세션이 "Finished"로 남지 않게).
+  - **Stop = 세션 종료**: 답변이 끝나면 `/end`로 세션 목록에서 바로 뺀다(끝난 세션이 "Finished"로 남지 않게).
+    남은 세션이 없으면 래퍼가 대기 카드를 보낸다.
     다음 프롬프트의 404 처리로 다시 등록된다. 답변 뒤 입력 대기 Notification은 뺀 세션을 되살리지 않는다.
   - `readSessionTitle()`: `transcript_path` 파일 끝 512KB에서 마지막 `custom-title` 항목을 읽는다.
     없으면 워크트리 세션(`…/.claude/worktrees/<이름>`)은 저장소 이름을 쓴다.
@@ -36,13 +37,19 @@
     다른 컴퓨터의 hook 요청을 받아 데몬(127.0.0.1)으로 넘긴다. 세션 API(POST start/activity/end)와
     GET /health만 통과, 출발지는 100.64.0.0/10·루프백만, 본문 16KB 제한. LAN이 아니라 Tailscale 주소에만 묶는다
     (node.exe 방화벽 허용 규칙이 전 포트라서). `createRelay`/`isAllowedPeer` export — 단독 테스트 가능.
+  - **대기 카드**: 작업 중인 세션이 없으면 카드를 지우지 않고 `Claude Code / 대기 중`을 보낸다(`IDLE_CARD`).
+    데몬의 `clearActivity`를 가로채 대기 카드로 바꾸고, Discord에 (다시) 연결되면(`ready`) 바로 지금 카드를 보낸다.
+    카드가 사라지는 건 숨기기와 데몬 종료 때뿐이다. 특정 세션 제목을 남기지 않아 끝난 세션이 계속 보이지 않는다.
   - **카드 숨기기**: `~/.claude-presence/paused` 파일이 있으면 카드를 지운 채 둔다. `fs.watchFile`로 파일을 보고
-    생기면 즉시 지우고(`Card hidden`), 지워지면 마지막 활동을 다시 보낸다(`Card shown`). 숨긴 동안 들어온 활동은 보내지 않는다.
+    생기면 즉시 지우고(`Card hidden`), 지워지면 지금 카드를 다시 보낸다(`Card shown`). 숨긴 동안 들어온 활동은 보내지 않는다.
   - `PRESENCE_DEBUG=1`로 띄우면 Discord로 나가는 문구를 `Card: … | … | since <시작 시각>`으로 출력한다.
 - **`presence-tray.ps1`** — 트레이 아이콘 (Windows PowerShell 5.1, 추가 설치 없음). `/health`를 3초마다 읽어
   아이콘 색(초록 표시 중 · 회청 세션 없음 · 회색 숨김 · 주황 Discord 끊김 · 빨강 데몬 꺼짐)과 툴팁(세션 수·가동 시간)으로 보여 준다.
   - 메뉴: 카드 숨기기 / 데몬 (재)시작(래퍼 경유) / 로그 열기 / 로그인 시 자동 시작(시작 프로그램 폴더 바로가기) / 트레이 종료.
   - 트레이를 띄우면 데몬이 꺼져 있을 때 래퍼로 띄운다. 트레이를 꺼도 데몬은 계속 돈다. 이름 있는 mutex로 하나만 뜬다.
+  - **재시작은 세션을 보존한다**: 데몬은 세션 목록을 메모리에만 두므로, 재시작 전에 `/sessions`를 받아 두었다가
+    다시 등록한다. 안 그러면 긴 명령을 돌리는 세션(다음 hook까지 신호 없음)이 한동안 카드에서 빠진다.
+    JSON은 UTF-8 바이트로 보낸다(PowerShell 5.1 문자열 본문은 한글이 깨지거나 BOM 때문에 Invalid JSON).
   - 같은 기능을 명령으로도 쓸 수 있다: `-Action status|start|restart|hide|show|autostart-on|autostart-off`.
   - **UTF-8 BOM으로 저장할 것** — PowerShell 5.1은 BOM이 없으면 한글을 깨뜨린다.
   - 자동 시작 바로가기는 그것을 만든 스크립트 경로를 가리킨다 — 워크트리가 아니라 본 체크아웃의 트레이에서 켤 것.
