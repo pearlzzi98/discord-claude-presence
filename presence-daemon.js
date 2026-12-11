@@ -8,7 +8,8 @@
 //
 // 경과 시간: 데몬 시작 시각부터 하나의 시계로 흐른다 (세션이 바뀌거나 답변이 끝나도 0으로 돌아가지 않음)
 // 세션 1개 : 첫째 줄 = 세션 제목, 둘째 줄 = 현재 동작
-// 세션 2개+: 첫째·둘째 줄 = 최근에 움직인 두 세션의 제목 (그 이상은 "외 N개")
+// 세션 2개+: 두 줄에 모든 세션 이름을 나눠 나열 (같은 이름은 ×N, 128자를 넘치면 "외 N개")
+// 작업 중인 세션이 없으면: 대기 카드 (Claude Code / 대기 중)
 // ⚠️ 교체에 실패하면 데몬의 원래 문구가 그대로 나간다 — 카드 자체는 절대 막지 않는다.
 //
 // 원격 중계: 데몬은 127.0.0.1 에서만 받는다. config.relayHost(이 PC의 Tailscale 주소)가 있으면
@@ -54,24 +55,54 @@ function describe(session) {
   };
 }
 
+// sessionId → 처음 본 시각. 세션은 답변이 끝날 때마다 빠졌다가 다시 등록돼 startedAt 이 바뀌므로,
+// 카드의 이름 순서는 이 값으로 정한다 — 줄 순서가 계속 뒤바뀌지 않게. 하루 지난 기록은 지운다.
+const firstSeen = new Map();
+const FIRST_SEEN_TTL = 24 * 60 * 60 * 1000;
+
+// 이름들을 " · " 로 이어 한 줄(128자)에 넣는다. 넘치면 남은 수를 "외 N개" 로.
+function joinNames(names) {
+  let line = '';
+  for (let i = 0; i < names.length; i++) {
+    const next = line ? line + SEP + names[i] : names[i];
+    const rest = names.length - i - 1;
+    const suffix = rest > 0 ? ` 외 ${rest}개` : '';
+    if (line && (next + suffix).length > MAX_FIELD) return `${line} 외 ${names.length - i}개`;
+    line = next;
+  }
+  return line;
+}
+
+// 같은 이름은 하나로 묶는다: ["devbox", "devbox"] → ["devbox ×2"]
+function groupNames(titles) {
+  const counts = new Map();
+  for (const t of titles) counts.set(t, (counts.get(t) || 0) + 1);
+  return [...counts].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t));
+}
+
 // 데몬의 세션 목록 → 카드에 덮어쓸 필드. 세션이 없으면 null.
-function buildCard(sessions) {
+//   세션 1개 : 첫째 줄 = 세션 제목, 둘째 줄 = 현재 동작
+//   세션 2개+: 두 줄에 모든 세션 이름을 나눠 나열 (처음 본 순서, 같은 이름은 ×N, 넘치면 "외 N개")
+function buildCard(sessions, now = Date.now()) {
   const live = new Set(sessions.map((s) => s.sessionId));
   for (const id of titles.keys()) if (!live.has(id)) titles.delete(id);
+  for (const [id, t] of firstSeen) if (!live.has(id) && now - t > FIRST_SEEN_TTL) firstSeen.delete(id);
+  for (const s of sessions) if (!firstSeen.has(s.sessionId)) firstSeen.set(s.sessionId, now);
   if (sessions.length === 0) return null;
 
-  const byRecent = sessions.map(describe).sort((a, b) => b.session.lastActivityAt - a.session.lastActivityAt);
-  const latest = byRecent[0];
-  if (byRecent.length === 1) {
+  const described = sessions.map(describe);
+  const latest = [...described].sort((a, b) => b.session.lastActivityAt - a.session.lastActivityAt)[0];
+  if (described.length === 1) {
     return { details: clip(latest.title, 'Claude Code'), state: clip(latest.activity, 'Working') };
   }
 
-  // 최근에 움직인 두 세션을 시작 순서대로 놓는다 — 도구를 쓸 때마다 두 줄이 뒤바뀌지 않게.
-  const [first, second] = byRecent.slice(0, 2).sort((a, b) => a.session.startedAt - b.session.startedAt);
-  const others = byRecent.length - 2;
+  const ordered = described.sort((a, b) => firstSeen.get(a.session.sessionId) - firstSeen.get(b.session.sessionId)
+    || a.session.sessionId.localeCompare(b.session.sessionId));
+  const names = groupNames(ordered.map((d) => (d.title || '').trim() || 'Claude Code'));
+  const half = Math.ceil(names.length / 2);
   const card = {
-    details: clip(first.title, 'Claude Code'),
-    state: clip(others > 0 ? `${second.title} 외 ${others}개` : second.title, 'Claude Code'),
+    details: clip(joinNames(names.slice(0, half)), 'Claude Code'),
+    state: clip(joinNames(names.slice(half)), 'Claude Code'),
   };
   // 작은 아이콘 툴팁: 지금 움직이는 세션과 그 동작
   const tooltip = clip(`${latest.activity}${SEP}${latest.title}`);

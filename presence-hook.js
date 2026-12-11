@@ -96,8 +96,47 @@ async function ensureDaemon() {
   return false;
 }
 
-// 세션 기록(transcript)에 마지막으로 남은 세션 제목. 없으면 빈 문자열 → 카드에는 프로젝트 이름이 나간다.
-function readSessionTitle(transcriptPath) {
+// 세션 제목. Claude Code 는 제목을 여러 곳에 둔다 — 앞에서부터 처음 찾은 것을 쓴다.
+//   1) <기록 폴더>/<세션 id>/custom-title.json 의 customTitle   (이름 바꾸기, 새 형식)
+//   2) 세션 기록(transcript) 끝부분의 마지막 custom-title 항목     (이름 바꾸기, 예전 형식)
+//   3) ~/.claude/sessions/<pid>.json 의 name                        (앱/Remote Control 에서 붙인 이름)
+// 없으면 빈 문자열 → 카드에는 저장소(프로젝트) 이름이 나간다.
+function readSessionTitle(transcriptPath, sessionId) {
+  return readTitleSidecar(transcriptPath, sessionId) || readTranscriptTitle(transcriptPath) || readRegistryName(sessionId);
+}
+
+function readTitleSidecar(transcriptPath, sessionId) {
+  if (!transcriptPath || !sessionId) return '';
+  try {
+    const file = path.join(path.dirname(transcriptPath), sessionId, 'custom-title.json');
+    const title = JSON.parse(fs.readFileSync(file, 'utf8')).customTitle;
+    return typeof title === 'string' ? title.trim() : '';
+  } catch {
+    return '';
+  }
+}
+
+// 이름을 붙인 적 없는 Remote Control 세션은 "bridge-cse-…" 같은 자동 이름이라 제목으로 쓰지 않는다.
+const AUTO_NAME = /^bridge-cse-/i;
+
+function readRegistryName(sessionId) {
+  if (!sessionId) return '';
+  const dir = path.join(os.homedir(), '.claude', 'sessions');
+  try {
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.json')) continue;
+      try {
+        const entry = JSON.parse(fs.readFileSync(path.join(dir, file), 'utf8'));
+        if (entry.sessionId !== sessionId) continue;
+        const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+        return AUTO_NAME.test(name) ? '' : name;
+      } catch { /* 다른 프로세스가 쓰는 중이면 건너뛴다 */ }
+    }
+  } catch { /* 폴더 없음 */ }
+  return '';
+}
+
+function readTranscriptTitle(transcriptPath) {
   if (!transcriptPath) return '';
   let fd;
   try {
@@ -153,7 +192,7 @@ async function main(input) {
 
   // revive=false 면 세션이 없을 때(404) 다시 등록하지 않는다 — 답변을 끝내 카드에서 뺀 세션을 되살리지 않게.
   async function report(details, smallImageKey, smallImageText, revive = true) {
-    const title = readSessionTitle(input.transcript_path) || repoNameOfWorktree(cwd);
+    const title = readSessionTitle(input.transcript_path, sid) || repoNameOfWorktree(cwd);
     const body = {
       details: (title ? details + SEP + title : details).slice(0, MAX_DETAILS),
       smallImageKey, smallImageText, priority: 'hook',

@@ -22,14 +22,19 @@
   - **Stop = 세션 종료**: 답변이 끝나면 `/end`로 세션 목록에서 바로 뺀다(끝난 세션이 "Finished"로 남지 않게).
     남은 세션이 없으면 래퍼가 대기 카드를 보낸다.
     다음 프롬프트의 404 처리로 다시 등록된다. 답변 뒤 입력 대기 Notification은 뺀 세션을 되살리지 않는다.
-  - `readSessionTitle()`: `transcript_path` 파일 끝 512KB에서 마지막 `custom-title` 항목을 읽는다.
-    없으면 워크트리 세션(`…/.claude/worktrees/<이름>`)은 저장소 이름을 쓴다.
+  - `readSessionTitle()`: 제목을 다음 순서로 찾는다 —
+    ① `<기록 폴더>/<세션 id>/custom-title.json`의 `customTitle`(이름 바꾸기, 새 형식)
+    ② `transcript_path` 끝 512KB의 마지막 `custom-title` 항목(예전 형식)
+    ③ `~/.claude/sessions/<pid>.json`의 `name`(앱·Remote Control에서 붙인 이름. `bridge-cse-…` 자동 이름은 무시).
+    devbox Remote Control 세션은 ①이나 ③에만 제목이 있다. 모두 없으면 워크트리 세션(`…/.claude/worktrees/<이름>`)은 저장소 이름을 쓴다.
   - `config.daemonUrl`이 있으면 원격 모드: 그 주소로 보내고 데몬을 띄우지 않는다. 닿지 않으면
     `~/.claude-presence/unreachable`을 남기고 60초 동안 전송을 건너뛴다(PC가 꺼져 있어도 도구 호출이 느려지지 않게).
   - `TOOL_MAP`: tool_name → `[details, smallImageKey, smallImageText]` 매핑. 새 작업 표시를 추가하려면 여기 수정.
 - **`presence-daemon.js`** — 데몬 래퍼. 패키지 데몬은 hook의 details를 카드에 쓰지 않고 프리셋 문구를 고르므로,
   `@xhayper/discord-rpc`의 `ClientUser.prototype.setActivity`를 감싸 전송 직전에 `details`/`state`를 교체한다.
   - 세션 목록은 데몬 자신의 `GET /sessions`에서 읽는다. 문구 조합은 `buildCard()` (export됨 — 단독 테스트 가능).
+    세션 1개 = 제목 / 동작. 2개 이상 = 모든 세션 이름을 두 줄에 나눠 나열(처음 본 순서 `firstSeen` — 답변마다
+    빠졌다 다시 등록돼도 자리 유지, 같은 이름은 `×N`, 128자를 넘치면 `외 N개`). 툴팁은 가장 최근 동작 · 그 세션.
   - 패키지 파일은 수정하지 않는다. 데몬 내부 코드가 아니라 라이브러리 공개 API와 HTTP API에만 기대므로
     패키지 업데이트에 비교적 안전하다. 교체 실패 시 원래 문구로 나간다.
   - **경과 시간**은 데몬(래퍼) 시작 시각 하나로 고정(`CLOCK_START`). 세션이 바뀌거나 답변이 끝나도 0으로 돌아가지 않는다.
