@@ -29,6 +29,9 @@
     devbox Remote Control 세션은 ①이나 ③에만 제목이 있다. 모두 없으면 워크트리 세션(`…/.claude/worktrees/<이름>`)은 저장소 이름을 쓴다.
   - `config.daemonUrl`이 있으면 원격 모드: 그 주소로 보내고 데몬을 띄우지 않는다. 닿지 않으면
     `~/.claude-presence/unreachable`을 남기고 60초 동안 전송을 건너뛴다(PC가 꺼져 있어도 도구 호출이 느려지지 않게).
+  - `--codex`: Codex의 `~/.codex/hooks.json`이 붙여 부른다. 세션 id에 `codex-`를 붙이고 제목은 늘 `Codex`다
+    (Codex의 대화 이름은 물음에서 저절로 만들어져 공개하면 안 된다). `SessionStart`는 무시, `Interrupt`는 Stop과 같다.
+    Codex 앱은 한 프로세스가 여러 대화를 돌리므로 `projectPath`를 대화마다 다르게 보낸다(데몬이 pid+경로로 같은 세션을 가린다).
   - `TOOL_MAP`: tool_name → `[details, smallImageKey, smallImageText]` 매핑. 새 작업 표시를 추가하려면 여기 수정.
 - **`presence-daemon.js`** — 데몬 래퍼. 패키지 데몬은 hook의 details를 카드에 쓰지 않고 프리셋 문구를 고르므로,
   `@xhayper/discord-rpc`의 `ClientUser.prototype.setActivity`를 감싸 전송 직전에 `details`/`state`를 교체한다.
@@ -45,6 +48,14 @@
   - **대기 카드**: 작업 중인 세션이 없으면 카드를 지우지 않고 `Claude Code / 대기 중`을 보낸다(`IDLE_CARD`).
     데몬의 `clearActivity`를 가로채 대기 카드로 바꾸고, Discord에 (다시) 연결되면(`ready`) 바로 지금 카드를 보낸다.
     카드가 사라지는 건 숨기기와 데몬 종료 때뿐이다. 특정 세션 제목을 남기지 않아 끝난 세션이 계속 보이지 않는다.
+  - **카드 나누기**: Discord는 Client ID마다 카드 한 장이다. `config.cards`의 `devbox`·`codex`에 `clientId`가 있으면
+    세션 id 앞머리(`KINDS`: `web-`, `codex-`)로 갈라 앱마다 Discord 연결을 하나씩 더 맺어 보낸다(`startExtraCards`).
+    모두 "플레이 중"(type 0)이다(`HEADS`, 사용자 결정). **Discord 앱은 "플레이 중"을 앱이 달라도 가장 최근에 보낸 한 장만 내보낸다**
+    (2026-12-27 실제 화면과 Discord 웹 클라이언트 코드로 확인). 그래서 일하는 카드가 둘 이상이면
+    15초마다 차례를 넘겨(`takeTurn`) 차례인 카드만 보낸다. 새로 일을 시작한 카드는 바로 차례를 받는다.
+    Claude의 대기 카드는 다른 곳이 일하는 동안 지운다. 세 장을 함께 보이려면 한 장만 두고 type 3("시청 중")으로 바꾸면 된다.
+    윗줄 문구는 Discord가 정하므로 "작업 중"은 활동 이름(`name`)에 넣는다.
+    없는 종류는 Claude 카드에 함께 나온다. 나눈 카드는 세션이 없으면 지운다(대기 카드는 Claude 것만).
   - **카드 숨기기**: `~/.claude-presence/paused` 파일이 있으면 카드를 지운 채 둔다. `fs.watchFile`로 파일을 보고
     생기면 즉시 지우고(`Card hidden`), 지워지면 지금 카드를 다시 보낸다(`Card shown`). 숨긴 동안 들어온 활동은 보내지 않는다.
   - `PRESENCE_DEBUG=1`로 띄우면 Discord로 나가는 문구를 `Card: … | … | since <시작 시각>`으로 출력한다.
@@ -63,7 +74,7 @@
 
 - **데몬 패키지**: `claude-code-discord-status` v2.0.1 (npm 전역). CLI 이름은 `claude-presence`.
   - 데몬 본체: `…/npm/node_modules/claude-code-discord-status/dist/daemon/index.js`
-- **설정**: `~/.claude-presence/config.json` — `daemonPort`(19452), `daemonPath`, `preset`, `discordClientId`,
+- **설정**: `~/.claude-presence/config.json` — `daemonPort`(19452), `daemonPath`, `preset`, `discordClientId`, `cards`(나눌 카드의 앱),
   `relayHost`/`relayPort`(PC에서 원격 요청을 받을 때). `presence-hook.js`가 여기서 포트/데몬경로/`daemonUrl`을 읽는다.
 - **hook 등록**: `~/.claude/settings.json`의 `hooks` 블록에 7개 이벤트가 `presence-hook.js`를 호출하도록 등록됨
   (SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Notification / Stop / SessionEnd).
@@ -72,6 +83,9 @@
   `~/.claude/hooks/`에 설치, `dotfiles/claude-presence.config.json`(`daemonUrl` = `http://local-pc:19453`)을
   `~/.claude-presence/config.json`으로 설치, `dotfiles/settings.hooks.json`에 7개 이벤트를 배선한다.
   **`presence-hook.js`를 고치면 그 사본도 같이 갱신할 것** (`tests/test-discord-presence.sh`가 계약을 검사).
+- **devbox 웹앱**: 웹앱은 Claude의 hook을 끄고 실행하므로 위 사본을 쓰지 않는다. devbox 저장소의 `web/presence.py`가
+  답의 시작·끝을 중계로 직접 보낸다(세션 id `web-<대화>`, 카드에는 `<대화 이름> / 답변 작성 중`. 이름이 정해지기 전에는 `devbox 웹앱` — 물음의 첫 줄은 보내지 않음).
+  `"<동작> · <제목>"` 형식이나 세션 API를 바꾸면 그 파일도 같이 맞출 것.
 
 ## 작업 시 주의
 
