@@ -165,7 +165,25 @@ const ORDER = ['devbox', 'claude', 'codex'];
 const NAMES = { devbox: 'devbox', claude: 'Claude Code', codex: 'Codex' };
 function headOf(kind, all, cards) {
   const first = ORDER.find((k) => all.some((s) => kindOf(s, cards) === k));
-  return kind === first ? { type: PLAYING, name: `${NAMES[kind]} 작업 중` } : { type: WATCHING, name: `${NAMES[kind]} 작업` };
+  const working = sessionsOf(kind, all, cards).some((s) => s.sessionId !== VIEW);
+  if (kind !== first) return { type: WATCHING, name: `${NAMES[kind]} 작업` };
+  return { type: PLAYING, name: working ? `${NAMES[kind]} 작업 중` : NAMES[kind] };
+}
+
+// 상태 아이콘. Claude 앱에만 올라가 있어 다른 앱의 카드에는 주소로 넣는다.
+// 번호는 https://discord.com/api/v10/oauth2/applications/1472915568930848829/assets 에서 본다.
+const ICON_URL = 'https://cdn.discordapp.com/app-assets/1472915568930848829/';
+const ICONS = {
+  idle: '1473264261877858390', starting: '1473264261882052671', reading: '1473264261915476062', searching: '1473264262020599808',
+  terminal: '1473264262028984422', coding: '1473264262242635859', thinking: '1473264262284841146',
+};
+
+// 웹앱을 켜 두기만 한 상태(devbox 의 web/presence.py). 같은 카드에 일하는 세션이 있으면 그 세션만 보인다.
+const VIEW = 'web-open';
+function sessionsOf(kind, all, cards) {
+  const mine = all.filter((s) => kindOf(s, cards) === kind);
+  const working = mine.filter((s) => s.sessionId !== VIEW);
+  return working.length ? working : mine;
 }
 
 // 마지막으로 활동을 보낸 Discord 연결 — 숨기기를 풀거나 다시 연결됐을 때 여기로 다시 보낸다.
@@ -176,7 +194,7 @@ let lastSent; // 마지막으로 보낸 Claude 카드(JSON). 카드를 지우거
 // 데몬이 고른 활동 → 실제로 보낼 활동. 세션이 있으면 세션 카드, 없으면 대기 카드(다른 카드만 일하는 중이면 null).
 async function composeCard(activity, port, cards) {
   const all = await getSessions(port);
-  const sessions = all.filter((s) => kindOf(s, cards) === 'claude');
+  const sessions = sessionsOf('claude', all, cards);
   const card = buildCard(sessions, Date.now(), all);
   if (!card && all.length) return null;
   if (card && sessions.length < all.length) {
@@ -188,6 +206,13 @@ async function composeCard(activity, port, cards) {
   return { ...activity, ...(card || IDLE_CARD), ...head, startTimestamp: CLOCK_START };
 }
 
+// 나눈 카드의 작은 아이콘과 툴팁("<동작> · <세션>"). 가장 최근에 움직인 세션의 것이다.
+function iconOf(sessions, text) {
+  const latest = sessions.reduce((a, b) => (b.lastActivityAt > a.lastActivityAt ? b : a));
+  if (!Object.hasOwn(ICONS, latest.smallImageKey)) return {};
+  return { smallImageKey: `${ICON_URL}${ICONS[latest.smallImageKey]}.png`, smallImageText: text.smallImageText || clip(`${text.state}${SEP}${text.details}`) };
+}
+
 // 앱마다 Discord 연결을 하나씩 더 맺어 그 종류의 세션만 보여 준다. 일하는 세션이 없으면 카드를 지운다.
 // 돌려주는 함수를 부르면 지금 상태로 맞춘다.
 const EXTRA_RETRY_MS = 5000;
@@ -196,7 +221,8 @@ function startExtraCards(cards, port, { create, send, clear, raiseClaude }) {
   const links = Object.entries(cards).map(([kind, card]) => ({ kind, card, client: create(card.clientId), connected: false, shown: 'null' }));
 
   async function update(link, all) {
-    const text = buildCard(all.filter((s) => kindOf(s, cards) === link.kind), Date.now(), all);
+    const sessions = sessionsOf(link.kind, all, cards);
+    const text = buildCard(sessions, Date.now(), all);
     // 시간은 이 카드가 일을 시작한 때부터 센다. 숨긴 동안에는 그대로 둔다.
     if (text) link.since = link.since || new Date();
     else if (!isPaused()) link.since = null;
@@ -204,6 +230,7 @@ function startExtraCards(cards, port, { create, send, clear, raiseClaude }) {
     const activity = text && {
       details: text.details, state: text.state, startTimestamp: link.since, ...headOf(link.kind, all, cards),
       ...(link.card.image && { largeImageKey: link.card.image }),
+      ...iconOf(sessions, text),
     };
     const next = JSON.stringify(activity);
     if (next === link.shown) return;
