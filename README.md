@@ -123,6 +123,9 @@ Discord는 앱(Client ID)마다 카드를 한 장씩 붙입니다. 앱을 따로
    ```
 
    `image`를 더하면 큰 그림을 정할 수 있습니다(그 앱의 Rich Presence에 올린 그림 이름이나 https 주소).
+   지금 하는 일을 나타내는 작은 아이콘은 큰 그림 위에 겹치므로 적어 두는 것이 좋습니다.
+   앱 아이콘을 그대로 쓰려면 `https://cdn.discordapp.com/app-icons/<Application ID>/<icon>.png`를 적습니다.
+   `<icon>`은 `https://discord.com/api/v10/applications/<Application ID>/rpc`에 나옵니다. 아이콘을 바꾸면 이 값도 바뀝니다.
 3. Codex가 신호를 보내게 `~/.codex/hooks.json`을 만듭니다. Codex 앱의 설정 > Hooks(터미널은 `/hooks`)에서 **확인하고 신뢰해야** 실행됩니다.
 
    ```json
@@ -140,7 +143,9 @@ Discord는 앱(Client ID)마다 카드를 한 장씩 붙입니다. 앱을 따로
 
 - 일하는 카드가 devbox, Claude Code, Codex 순서로 함께 보입니다. Discord가 "플레이 중"은 한 장만 보여 주므로 맨 앞 카드만 "플레이 중"이고 나머지는 "시청 중"입니다.
 - 경과 시간은 카드마다 따로 갑니다. devbox와 Codex는 일을 시작한 때부터 셉니다.
-- 적지 않은 종류는 Claude 카드에 함께 나옵니다. devbox와 Codex 카드는 일하는 동안만 보입니다.
+- 적지 않은 종류는 Claude 카드에 함께 나옵니다. Codex 카드는 일하는 동안만 보입니다.
+- devbox 카드는 웹앱을 켜 둔 동안 보입니다. 답하는 중이면 그 대화와 하는 일, 아니면 `<열어 둔 대화> / 대기 중`이나 `<메뉴> / 보는 중`입니다.
+- 작은 아이콘에 마우스를 올리면 지금 하는 일과 대화가 나옵니다.
 - devbox 카드에는 대화 이름이 나옵니다. Codex 카드에는 대화 이름과 폴더를 보내지 않습니다.
 
 ---

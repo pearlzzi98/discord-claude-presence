@@ -55,6 +55,9 @@
     "시청 중"끼리는 최근에 보낸 것이 위로 오므로, 셋이 함께 일할 때 Codex가 바뀌면 Claude를 다시 보내 순서를 지킨다.
     윗줄 문구는 Discord가 정하므로 "작업 중"은 활동 이름(`name`)에 넣는다. Claude의 대기 카드는 다른 곳이 일하는 동안 지운다.
     경과 시간은 카드마다 따로다: devbox·Codex는 그 카드가 일을 시작한 때, Claude는 `CLOCK_START`.
+    **켜 두기만 한 devbox**: 웹앱은 답하지 않을 때도 세션 `web-open`(`VIEW`)으로 `대기 중 · <열어 둔 대화들>`이나 `보는 중 · <메뉴>`를 보낸다.
+    같은 카드에 일하는 세션이 있으면 `web-open`은 빼고(`sessionsOf`), 이것만 있으면 제목이 `devbox 작업 중`이 아니라 `devbox`다.
+    **작은 아이콘**(`ICONS`): 상태 그림은 Claude 앱에만 올라가 있어 나눈 카드에는 Discord CDN 주소로 넣는다(`iconOf`). 툴팁은 가장 최근 `<동작> · <세션>`.
     없는 종류는 Claude 카드에 함께 나온다. 나눈 카드는 세션이 없으면 지운다(대기 카드는 Claude 것만).
   - **카드 숨기기**: `~/.claude-presence/paused` 파일이 있으면 카드를 지운 채 둔다. `fs.watchFile`로 파일을 보고
     생기면 즉시 지우고(`Card hidden`), 지워지면 지금 카드를 다시 보낸다(`Card shown`). 숨긴 동안 들어온 활동은 보내지 않는다.
@@ -84,7 +87,8 @@
   `~/.claude-presence/config.json`으로 설치, `dotfiles/settings.hooks.json`에 7개 이벤트를 배선한다.
   **`presence-hook.js`를 고치면 그 사본도 같이 갱신할 것** (`tests/test-discord-presence.sh`가 계약을 검사).
 - **devbox 웹앱**: 웹앱은 Claude의 hook을 끄고 실행하므로 위 사본을 쓰지 않는다. devbox 저장소의 `web/presence.py`가
-  답의 시작·끝을 중계로 직접 보낸다(세션 id `web-<대화>`, 카드에는 `<대화 이름> / 답변 작성 중`. 이름이 정해지기 전에는 `devbox 웹앱` — 물음의 첫 줄은 보내지 않음).
+  답의 시작·끝과 하는 일의 종류를 중계로 직접 보낸다(세션 id `web-<대화>`, 카드에는 `<대화 이름> / 읽는 중` 등. 이름이 정해지기 전에는 `devbox 웹앱` — 물음의 첫 줄은 보내지 않음).
+  켜 둔 동안에는 `web-open` 하나로 열어 둔 대화나 메뉴를 보낸다.
   `"<동작> · <제목>"` 형식이나 세션 API를 바꾸면 그 파일도 같이 맞출 것.
 
 ## 작업 시 주의
