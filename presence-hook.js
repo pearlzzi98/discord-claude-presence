@@ -2,6 +2,7 @@
 //
 // settings.json의 각 hook에서 이 파일을 호출한다:
 //   node "D:\workspace\discord-claude-presence\presence-hook.js"
+// Codex 는 ~/.codex/hooks.json 에서 뒤에 --codex 를 붙여 호출한다 (이벤트 JSON 모양이 같다).
 // stdin으로 들어온 Claude Code hook 이벤트(JSON)를 읽어,
 // 패키지 데몬(http://127.0.0.1:<port>)의 세션 API로 POST한다.
 //
@@ -20,6 +21,9 @@ const CONFIG = path.join(HOME, 'config.json');
 const LOG = path.join(HOME, 'daemon.log');
 const WRAPPER = path.join(__dirname, 'presence-daemon.js');
 const SEP = ' · ';
+// Codex 세션은 id 앞에 codex- 를 붙인다 — presence-daemon.js 가 이걸 보고 Codex 카드로 보낸다.
+// 카드는 공개되는데 Codex 의 대화 이름은 물음에서 저절로 만들어지므로, 이름과 폴더는 보내지 않고 "Codex" 만 쓴다.
+const CODEX = process.argv.includes('--codex');
 const MAX_DETAILS = 128; // 데몬 스키마의 details 길이 제한
 const TITLE_TAIL_BYTES = 512 * 1024; // 세션 제목은 기록 파일 끝부분에서만 찾는다 (이벤트마다 도는 코드라 가볍게)
 
@@ -167,6 +171,7 @@ function repoNameOfWorktree(cwd) {
 
 // tool_name → [details, smallImageKey, smallImageText]  (claude-hook.sh와 동일)
 const TOOL_MAP = {
+  apply_patch: ['Editing a file', 'coding', 'Writing code'], // Codex 의 파일 수정
   Write: ['Editing a file', 'coding', 'Writing code'],
   Edit: ['Editing a file', 'coding', 'Writing code'],
   MultiEdit: ['Editing a file', 'coding', 'Writing code'],
@@ -183,16 +188,21 @@ const TOOL_MAP = {
 
 async function main(input) {
   const event = input.hook_event_name;
-  const sid = input.session_id;
-  if (!sid || !event) return;
+  if (!input.session_id || !event) return;
+  if (CODEX && event === 'SessionStart') return; // 앱에서 대화를 열기만 해도 온다 — 물을 때부터 띄운다
+  const sid = (CODEX ? 'codex-' : '') + input.session_id;
   if (REMOTE && recentlyUnreachable()) return;
   const tool = input.tool_name || '';
   const cwd = input.cwd || '';
-  const start = () => post(`/sessions/${sid}/start`, { pid: process.ppid, projectPath: cwd });
+  const start = () => post(`/sessions/${sid}/start`, {
+    pid: process.ppid,
+    // 데몬은 pid 와 경로가 같으면 같은 세션으로 본다. Codex 앱은 한 프로세스가 여러 대화를 돌리므로 대화마다 다르게.
+    projectPath: CODEX ? `${sid}/Codex` : cwd,
+  });
 
   // revive=false 면 세션이 없을 때(404) 다시 등록하지 않는다 — 답변을 끝내 카드에서 뺀 세션을 되살리지 않게.
   async function report(details, smallImageKey, smallImageText, revive = true) {
-    const title = readSessionTitle(input.transcript_path, sid) || repoNameOfWorktree(cwd);
+    const title = CODEX ? 'Codex' : readSessionTitle(input.transcript_path, sid) || repoNameOfWorktree(cwd);
     const body = {
       details: (title ? details + SEP + title : details).slice(0, MAX_DETAILS),
       smallImageKey, smallImageText, priority: 'hook',
@@ -229,6 +239,7 @@ async function main(input) {
       // 긴 작업 사이에도 카드가 idle로 빠지지 않게 한다.
       await report('Thinking...', 'thinking', 'Thinking...');
       break;
+    case 'Interrupt': // Codex: 사용자가 답을 멈췄다
     case 'Stop':
       // 답변이 끝나면 카드에서 바로 뺀다. 다음 프롬프트(UserPromptSubmit)의 404 처리로 다시 등록된다.
       await post(`/sessions/${sid}/end`, {});

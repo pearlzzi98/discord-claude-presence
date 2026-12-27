@@ -107,6 +107,43 @@ claude-presence --help
 
 ---
 
+### 4. (선택) devbox 웹앱·Codex 카드 따로 띄우기
+
+Discord는 앱(Client ID)마다 카드를 한 장씩 붙입니다. 앱을 따로 등록하면 세 곳에서 동시에 일할 때 카드가 세 장 나옵니다.
+
+1. [Discord 개발자 페이지](https://discord.com/developers/applications)에서 앱을 두 개 만듭니다. **앱 이름이 카드 제목**이 됩니다(예: `devbox`, `Codex`).
+   General Information의 App Icon에 그림을 올리고 Application ID를 복사합니다.
+2. `~/.claude-presence/config.json`에 적고 데몬을 다시 시작합니다.
+
+   ```json
+   "cards": {
+     "devbox": { "clientId": "<devbox 앱의 Application ID>" },
+     "codex":  { "clientId": "<Codex 앱의 Application ID>" }
+   }
+   ```
+
+   `image`를 더하면 큰 그림을 정할 수 있습니다(그 앱의 Rich Presence에 올린 그림 이름이나 https 주소).
+3. Codex가 신호를 보내게 `~/.codex/hooks.json`을 만듭니다. Codex 앱의 설정 > Hooks(터미널은 `/hooks`)에서 **확인하고 신뢰해야** 실행됩니다.
+
+   ```json
+   {
+     "hooks": {
+       "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex" } ] } ],
+       "PreToolUse": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex" } ] } ],
+       "PostToolUse": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex" } ] } ],
+       "Stop": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex" } ] } ],
+       "Interrupt": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex", "timeout": 3 } ] } ],
+       "SessionEnd": [ { "hooks": [ { "type": "command", "command": "node \"D:\\workspace\\discord-claude-presence\\presence-hook.js\" --codex", "timeout": 3 } ] } ]
+     }
+   }
+   ```
+
+- 세 카드 모두 "플레이 중"입니다. Discord는 "플레이 중"을 한 번에 한 장만 보여 주므로, 일하는 카드들이 15초마다 번갈아 나옵니다. 새로 일을 시작한 카드는 바로 나옵니다.
+- 적지 않은 종류는 Claude 카드에 함께 나옵니다. devbox와 Codex 카드는 일하는 동안만 보입니다.
+- devbox 카드에는 대화 이름이 나옵니다. Codex 카드에는 대화 이름과 폴더를 보내지 않습니다.
+
+---
+
 ## 동작 방식 (전부 자동)
 
 | 시점 | hook 이벤트 | Discord 카드 표시 |
