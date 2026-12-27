@@ -157,53 +157,34 @@ function kindOf(session, cards) {
   return Object.keys(cards).find((kind) => KINDS[kind].test(session.sessionId)) || 'claude';
 }
 
-// 카드를 나눴을 때의 유형과 제목. 윗줄 문구("플레이 중")는 Discord 가 정하므로 "작업 중"은 제목에 넣는다.
-// Discord 앱은 "플레이 중"(type 0)이 여러 장이면 가장 최근에 보낸 한 장만 내보낸다. 그래서 차례(takeTurn)인 카드만 보내고,
-// Claude 의 대기 카드는 다른 곳이 일하는 동안 비켜 있는다.
-const PLAYING = 0;
-const HEADS = {
-  devbox: { type: PLAYING, name: 'devbox 작업 중' },
-  codex: { type: PLAYING, name: 'Codex 작업 중' },
-  claude: { type: PLAYING, name: 'Claude Code 작업 중' },
-  claudeIdle: { type: PLAYING, name: 'Claude Code' },
-};
-
-// 일하는 카드가 둘 이상이면 ROTATE_MS 마다 차례를 넘긴다. 새로 일을 시작한 카드는 바로 차례를 받는다.
-// 차례가 아닌 카드는 지우지 않고 보내지만 않는다 — 어차피 가려지고, 지웠다 띄우면 깜빡인다.
-const ROTATE_MS = 15 * 1000;
-const turn = { kind: undefined, since: 0, no: 0, working: [] }; // no: 차례가 바뀔 때마다 오른다 — 내용이 같아도 다시 보내 앞으로 나온다
-function takeTurn(all, cards, now = Date.now()) {
-  const working = ['claude', ...Object.keys(cards)].filter((kind) => all.some((s) => kindOf(s, cards) === kind));
-  const started = working.filter((kind) => !turn.working.includes(kind)).pop();
-  const at = working.indexOf(turn.kind);
-  turn.working = working;
-  let kind = turn.kind;
-  if (started) kind = started;
-  else if (at === -1 || now - turn.since >= ROTATE_MS) kind = working[(at + 1) % working.length];
-  if (kind !== turn.kind) Object.assign(turn, { kind, since: now, no: turn.no + 1 });
-  return kind;
+// 카드를 나눴을 때의 유형과 제목. Discord 앱은 "플레이 중"(type 0)은 앱이 달라도 한 장만 내보내고 다른 유형은 모두 내보낸다.
+// 그래서 ORDER 에서 맨 앞에 일하는 카드만 "플레이 중"으로, 나머지는 "시청 중"(type 3)으로 보내 함께 보이게 한다.
+// 윗줄 문구("플레이 중", "<제목> 시청 중")는 Discord 가 정하므로 "작업"이라는 말은 제목에 넣는다.
+const PLAYING = 0, WATCHING = 3;
+const ORDER = ['devbox', 'claude', 'codex'];
+const NAMES = { devbox: 'devbox', claude: 'Claude Code', codex: 'Codex' };
+function headOf(kind, all, cards) {
+  const first = ORDER.find((k) => all.some((s) => kindOf(s, cards) === k));
+  return kind === first ? { type: PLAYING, name: `${NAMES[kind]} 작업 중` } : { type: WATCHING, name: `${NAMES[kind]} 작업` };
 }
 
 // 마지막으로 활동을 보낸 Discord 연결 — 숨기기를 풀거나 다시 연결됐을 때 여기로 다시 보낸다.
 let lastClient = null;
 let lastActivity = null;
-let lastSent; // 마지막으로 보낸 Claude 카드(차례 + JSON). 카드를 지우거나 다시 연결되면 비운다
+let lastSent; // 마지막으로 보낸 Claude 카드(JSON). 카드를 지우거나 다시 연결되면 비운다
 
-// 데몬이 고른 활동 → 실제로 보낼 활동. 세션이 있으면 세션 카드, 없으면 대기 카드.
-// 다른 카드만 일하는 중이면 null(지운다), Claude 차례가 아니면 undefined(그대로 둔다).
+// 데몬이 고른 활동 → 실제로 보낼 활동. 세션이 있으면 세션 카드, 없으면 대기 카드(다른 카드만 일하는 중이면 null).
 async function composeCard(activity, port, cards) {
   const all = await getSessions(port);
   const sessions = all.filter((s) => kindOf(s, cards) === 'claude');
   const card = buildCard(sessions, Date.now(), all);
-  const now = takeTurn(all, cards);
   if (!card && all.length) return null;
-  if (card && now !== 'claude') return undefined;
   if (card && sessions.length < all.length) {
     // 데몬은 모든 세션을 보고 작은 아이콘을 고른다 — 다른 카드로 나간 세션의 것이 섞이지 않게 다시 고른다
     const latest = sessions.reduce((a, b) => (b.lastActivityAt > a.lastActivityAt ? b : a));
     activity = { ...activity, smallImageKey: latest.smallImageKey, smallImageText: latest.smallImageText };
   }
-  const head = Object.keys(cards).length > 0 && (card ? HEADS.claude : HEADS.claudeIdle);
+  const head = Object.keys(cards).length > 0 && (card ? headOf('claude', all, cards) : { type: PLAYING, name: NAMES.claude });
   return { ...activity, ...(card || IDLE_CARD), ...head, startTimestamp: CLOCK_START };
 }
 
@@ -211,24 +192,28 @@ async function composeCard(activity, port, cards) {
 // 돌려주는 함수를 부르면 지금 상태로 맞춘다.
 const EXTRA_RETRY_MS = 5000;
 const EXTRA_SETTLE_MS = 150; // 등록(start) 직후 곧 동작(activity)이 온다 — "Starting session..." 이 번쩍이지 않게 모아서 보낸다
-function startExtraCards(cards, port, { create, send, clear }) {
+function startExtraCards(cards, port, { create, send, clear, raiseClaude }) {
   const links = Object.entries(cards).map(([kind, card]) => ({ kind, card, client: create(card.clientId), connected: false, shown: 'null' }));
 
   async function update(link, all) {
-    if (!link.connected) return;
     const text = buildCard(all.filter((s) => kindOf(s, cards) === link.kind), Date.now(), all);
+    // 시간은 이 카드가 일을 시작한 때부터 센다. 숨긴 동안에는 그대로 둔다.
+    if (text) link.since = link.since || new Date();
+    else if (!isPaused()) link.since = null;
+    if (!link.connected) return;
     const activity = text && {
-      details: text.details, state: text.state, startTimestamp: CLOCK_START, ...HEADS[link.kind],
+      details: text.details, state: text.state, startTimestamp: link.since, ...headOf(link.kind, all, cards),
       ...(link.card.image && { largeImageKey: link.card.image }),
     };
-    if (activity && turn.kind !== link.kind) return;
-    const next = activity ? turn.no + JSON.stringify(activity) : 'null';
+    const next = JSON.stringify(activity);
     if (next === link.shown) return;
     link.shown = next;
     try {
       await (activity ? send.call(link.client.user, activity) : clear.call(link.client.user));
       if (process.env.PRESENCE_DEBUG) console.log(`Card(${link.kind}): ${activity ? `${activity.details} | ${activity.state}` : 'cleared'}`);
     } catch { link.shown = undefined; }
+    // "시청 중"끼리는 최근에 보낸 것이 위로 온다 — 셋이 함께 일하면 Claude 를 다시 보내 Codex 위에 둔다
+    if (link.kind === 'codex' && ORDER.every((k) => all.some((s) => kindOf(s, cards) === k))) raiseClaude();
   }
 
   // 겹쳐 불리면 하나로 묶어 다시 한 번 — 늦게 온 옛 목록이 새 카드를 덮지 않게.
@@ -242,7 +227,6 @@ function startExtraCards(cards, port, { create, send, clear }) {
         await new Promise((resolve) => setTimeout(resolve, EXTRA_SETTLE_MS));
         again = false;
         const all = isPaused() ? [] : await getSessions(port);
-        takeTurn(all, cards);
         await Promise.all(links.map((link) => update(link, all)));
       }
     } catch { /* 데몬이 아직 안 떴으면 다음 변경 때 맞춘다 */ } finally { busy = false; }
@@ -285,6 +269,11 @@ function overrideCardText(daemonPath, port, cards) {
   const extras = new Set();
   const refreshExtras = startExtraCards(cards, port, {
     create: (clientId) => { const client = new Client({ clientId }); extras.add(client); return client; }, send, clear,
+    raiseClaude: () => {
+      if (!lastClient) return;
+      lastSent = undefined;
+      lastClient.setActivity(lastActivity || {}).catch(() => {});
+    },
   });
 
   ClientUser.prototype.setActivity = async function (activity, pid) {
@@ -295,8 +284,7 @@ function overrideCardText(daemonPath, port, cards) {
     try {
       activity = await composeCard(activity, port, cards);
     } catch { /* 세션 목록을 못 읽으면 데몬이 고른 문구 그대로 보낸다 */ }
-    if (activity === undefined) return;
-    const next = turn.no + JSON.stringify(activity);
+    const next = JSON.stringify(activity);
     if (next === lastSent) return;
     lastSent = next;
     if (process.env.PRESENCE_DEBUG) console.log(activity ? `Card: ${activity.details} | ${activity.state} | since ${CLOCK_START.toLocaleTimeString()}` : 'Card: cleared');
@@ -322,13 +310,6 @@ function overrideCardText(daemonPath, port, cards) {
     }
     return result;
   };
-
-  // 차례를 넘길 때가 됐으면 지금 카드를 다시 맞춘다.
-  setInterval(() => {
-    if (turn.working.length < 2 || Date.now() - turn.since < ROTATE_MS) return;
-    if (lastClient) lastClient.setActivity(lastActivity || {}).catch(() => {});
-    else refreshExtras();
-  }, 1000).unref();
 
   watchPause(refreshExtras);
 }
